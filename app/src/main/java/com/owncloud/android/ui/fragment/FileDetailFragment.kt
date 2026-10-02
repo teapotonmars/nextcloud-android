@@ -476,12 +476,7 @@ class FileDetailFragment :
 
     private fun updateInternalFolderSync(file: OCFile) {
         val binding = binding ?: return
-        file.internalFolderSyncTimestamp = if (binding.folderSyncButton.isChecked) {
-            FOLDER_SYNC_ENABLED_TIMESTAMP
-        } else {
-            FOLDER_SYNC_DISABLED_TIMESTAMP
-        }
-        storageManager.saveFile(file)
+        storageManager.updateInternalSyncEnrollment(file, binding.folderSyncButton.isChecked)
     }
     // endregion
 
@@ -722,8 +717,6 @@ class FileDetailFragment :
 
         private const val ACTIVITIES_TAB_POSITION = 0
         private const val CHIP_CORNER_SIZE = 100f
-        private const val FOLDER_SYNC_ENABLED_TIMESTAMP = 0L
-        private const val FOLDER_SYNC_DISABLED_TIMESTAMP = -1L
 
         @JvmStatic
         fun newInstance(fileToDetail: OCFile?, parentFolder: OCFile?, user: User?): FileDetailFragment =

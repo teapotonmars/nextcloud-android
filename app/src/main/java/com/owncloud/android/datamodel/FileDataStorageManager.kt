@@ -16,6 +16,7 @@ package com.owncloud.android.datamodel
 import android.content.ContentProviderClient
 import android.content.ContentProviderOperation
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.OperationApplicationException
@@ -465,6 +466,27 @@ class FileDataStorageManager private constructor(
     // endregion
 
     // region Save file
+    fun updateInternalSyncResult(folder: OCFile, timestamp: Long, result: String?) {
+        val updated = fileDao.updateInternalSyncResult(user.accountName, folder.fileId, timestamp, result)
+        if (updated > 0) notifyFolderUpdate(folder)
+    }
+
+    fun updateInternalSyncEnrollment(folder: OCFile, enabled: Boolean) {
+        val timestamp = if (enabled) INTERNAL_TWO_WAY_SYNC_NEVER_SYNCED else NO_INTERNAL_TWO_WAY_SYNC
+        if (fileDao.updateInternalSyncEnrollment(user.accountName, folder.fileId, folder.remotePath, timestamp) == 0) {
+            return
+        }
+        folder.internalFolderSyncTimestamp = timestamp
+        if (enabled && folder.isFolder) folder.createStoragePath(user.accountName)
+        notifyFolderUpdate(folder)
+    }
+
+    private fun notifyFolderUpdate(folder: OCFile) {
+        val resolver = contentResolver ?: MainApp.getAppContext().contentResolver
+        resolver.notifyChange(ProviderTableMeta.CONTENT_URI, null)
+        resolver.notifyChange(ContentUris.withAppendedId(ProviderTableMeta.CONTENT_URI_DIR, folder.parentId), null)
+    }
+
     fun saveFile(ocFile: OCFile): Boolean {
         Log_OC.d(TAG, "saving file ${ocFile.fileName} into ${ocFile.remotePath}")
 
@@ -484,6 +506,10 @@ class FileDataStorageManager private constructor(
             return false
         }
 
+        if (ocFile.isFolder) {
+            cv.remove(ProviderTableMeta.FILE_INTERNAL_TWO_WAY_SYNC_TIMESTAMP)
+            cv.remove(ProviderTableMeta.FILE_INTERNAL_TWO_WAY_SYNC_RESULT)
+        }
         existingIdForPath?.let { ocFile.fileId = it }
 
         updateRows(ProviderTableMeta.CONTENT_URI, cv, ID_SELECTION, arrayOf(ocFile.fileId.toString())) {
@@ -681,6 +707,7 @@ class FileDataStorageManager private constructor(
         isHidden = fileEntity.hidden == 1
         setE2eCounter(fileEntity.e2eCounter)
         internalFolderSyncTimestamp = fileEntity.internalTwoWaySync ?: NO_INTERNAL_TWO_WAY_SYNC
+        internalFolderSyncResult = fileEntity.internalTwoWaySyncResult.orEmpty()
         applyJsonFields(fileEntity)
     }
 
@@ -1175,7 +1202,46 @@ class FileDataStorageManager private constructor(
             Log_OC.d(TAG, "createDirectoryTree: created $remotePath in Database")
         }
 
+    fun updateFolderSize(folder: OCFile) {
+        if (fileDao.updateFolderSize(user.accountName, folder.fileId, folder.fileLength) > 0) notifyFolderUpdate(folder)
+    }
+
+    fun updateFolderSyncTime(folder: OCFile, timestamp: Long) {
+        if (fileDao.updateFolderSyncTime(user.accountName, folder.fileId, timestamp) > 0) notifyFolderUpdate(folder)
+        folder.lastSyncDateForData = timestamp
+    }
+
+    fun saveSynchronizedFolder(folder: OCFile, local: OCFile, children: List<OCFile>, removed: Collection<OCFile>) {
+        FolderSyncLocalState.preserve(folder, local)
+        folder.etagOnServer = folder.etag
+        persistFolder(folder, children, removed) {
+            val stored = fileDao.getFileById(folder.fileId) ?: return@persistFolder
+            val metadata = folder.toFolderMetadataUpdate(user.accountName).copy(
+                contentLength = folder.fileLength,
+                pathDecrypted = stored.pathDecrypted,
+                isReadOnly = stored.isReadOnly,
+                lastSyncDate = stored.lastSyncDate,
+                sharees = stored.sharees,
+                lastSyncDateForData = stored.lastSyncDateForData,
+                modifiedAtLastSyncForData = stored.modifiedAtLastSyncForData,
+                isEncrypted = stored.isEncrypted
+            )
+            fileDao.updateFolderMetadata(metadata)
+        }
+    }
+
     fun saveFolder(folder: OCFile, updatedFiles: List<OCFile>, filesToRemove: Collection<OCFile>) {
+        persistFolder(folder, updatedFiles, filesToRemove) {
+            fileDao.updateFolderMetadata(folder.toFolderMetadataUpdate(user.accountName))
+        }
+    }
+
+    private fun persistFolder(
+        folder: OCFile,
+        updatedFiles: List<OCFile>,
+        filesToRemove: Collection<OCFile>,
+        updateMetadata: () -> Unit
+    ) {
         Log_OC.d(
             TAG,
             "Saving folder ${folder.remotePath} with ${updatedFiles.size} children and " +
@@ -1188,7 +1254,7 @@ class FileDataStorageManager private constructor(
         db.runInTransaction {
             upsertFolderContent(folder, updatedFiles)
             removedChildren.forEach { deleteFromDatabase(it) }
-            fileDao.updateFolderMetadata(folder.toFolderMetadataUpdate(user.accountName))
+            updateMetadata()
         }
 
         MainApp.getAppContext().contentResolver.notifyChange(ProviderTableMeta.CONTENT_URI, null)
@@ -1198,9 +1264,12 @@ class FileDataStorageManager private constructor(
         remoteFiles.forEach { file ->
             val existingFile = findExistingFile(file)
             val remoteEntity = file.toFileEntity(user.accountName)
+            val localState = existingFile ?: remoteEntity
             val entity = remoteEntity.copy(
                 id = existingFile?.id,
                 parent = folder.fileId,
+                internalTwoWaySync = localState.internalTwoWaySync,
+                internalTwoWaySyncResult = localState.internalTwoWaySyncResult,
                 mountType = remoteEntity.mountType ?: existingFile?.mountType
             )
 

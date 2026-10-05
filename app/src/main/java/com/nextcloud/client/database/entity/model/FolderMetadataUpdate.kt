@@ -74,9 +74,5 @@ data class FolderMetadataUpdate(
     @ColumnInfo(name = ProviderTableMeta.FILE_TAGS)
     val tags: String?,
     @ColumnInfo(name = ProviderTableMeta.FILE_RICH_WORKSPACE)
-    val richWorkspace: String?,
-    @ColumnInfo(name = ProviderTableMeta.FILE_INTERNAL_TWO_WAY_SYNC_TIMESTAMP)
-    val internalTwoWaySync: Long?,
-    @ColumnInfo(name = ProviderTableMeta.FILE_INTERNAL_TWO_WAY_SYNC_RESULT)
-    val internalTwoWaySyncResult: String?
+    val richWorkspace: String?
 )

@@ -131,6 +131,8 @@ class FileStorageManagerTests {
     }
 
     private fun existingRow(): FileEntity = mockk {
+        every { internalTwoWaySync } returns null
+        every { internalTwoWaySyncResult } returns null
         every { id } returns EXISTING_ROW_ID
         every { mountType } returns MOUNT_TYPE
     }

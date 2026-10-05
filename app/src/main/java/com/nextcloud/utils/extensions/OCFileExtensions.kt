@@ -224,9 +224,7 @@ fun OCFile.toFolderMetadataUpdate(accountName: String): FolderMetadataUpdate {
         note = entity.note,
         sharees = entity.sharees,
         tags = entity.tags,
-        richWorkspace = entity.richWorkspace,
-        internalTwoWaySync = entity.internalTwoWaySync,
-        internalTwoWaySyncResult = entity.internalTwoWaySyncResult
+        richWorkspace = entity.richWorkspace
     )
 }
 

@@ -112,6 +112,7 @@ public class SyncAllFolderOperationTest {
         assertEquals(List.of(modified), fixture.downloads);
         assertEquals("new-content", fixture.local.get(modified).getEtag());
         assertFalse(fixture.local.containsKey(deleted));
+        assertEquals(1, fixture.notificationUpdates);
     }
 
     @Test
@@ -276,12 +277,14 @@ public class SyncAllFolderOperationTest {
         fixture.syncTree();
         printCounts("unchanged");
         assertTrue(fixture.downloads.isEmpty());
+        assertEquals(0, fixture.notificationUpdates);
         fixture.resetCounts();
         String added = ROOT + "a/deep/new";
         fixture.addRemote(added, false);
         fixture.syncTree();
         printCounts("deep addition");
         assertEquals(List.of(added), fixture.downloads);
+        assertEquals(1, fixture.notificationUpdates);
     }
 
     private void printCounts(String scenario) {

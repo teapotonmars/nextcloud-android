@@ -1202,7 +1202,46 @@ class FileDataStorageManager private constructor(
             Log_OC.d(TAG, "createDirectoryTree: created $remotePath in Database")
         }
 
+    fun updateFolderSize(folder: OCFile) {
+        if (fileDao.updateFolderSize(user.accountName, folder.fileId, folder.fileLength) > 0) notifyFolderUpdate(folder)
+    }
+
+    fun updateFolderSyncTime(folder: OCFile, timestamp: Long) {
+        if (fileDao.updateFolderSyncTime(user.accountName, folder.fileId, timestamp) > 0) notifyFolderUpdate(folder)
+        folder.lastSyncDateForData = timestamp
+    }
+
+    fun saveSynchronizedFolder(folder: OCFile, local: OCFile, children: List<OCFile>, removed: Collection<OCFile>) {
+        FolderSyncLocalState.preserve(folder, local)
+        folder.etagOnServer = folder.etag
+        persistFolder(folder, children, removed) {
+            val stored = fileDao.getFileById(folder.fileId) ?: return@persistFolder
+            val metadata = folder.toFolderMetadataUpdate(user.accountName).copy(
+                contentLength = folder.fileLength,
+                pathDecrypted = stored.pathDecrypted,
+                isReadOnly = stored.isReadOnly,
+                lastSyncDate = stored.lastSyncDate,
+                sharees = stored.sharees,
+                lastSyncDateForData = stored.lastSyncDateForData,
+                modifiedAtLastSyncForData = stored.modifiedAtLastSyncForData,
+                isEncrypted = stored.isEncrypted
+            )
+            fileDao.updateFolderMetadata(metadata)
+        }
+    }
+
     fun saveFolder(folder: OCFile, updatedFiles: List<OCFile>, filesToRemove: Collection<OCFile>) {
+        persistFolder(folder, updatedFiles, filesToRemove) {
+            fileDao.updateFolderMetadata(folder.toFolderMetadataUpdate(user.accountName))
+        }
+    }
+
+    private fun persistFolder(
+        folder: OCFile,
+        updatedFiles: List<OCFile>,
+        filesToRemove: Collection<OCFile>,
+        updateMetadata: () -> Unit
+    ) {
         Log_OC.d(
             TAG,
             "Saving folder ${folder.remotePath} with ${updatedFiles.size} children and " +
@@ -1215,7 +1254,7 @@ class FileDataStorageManager private constructor(
         db.runInTransaction {
             upsertFolderContent(folder, updatedFiles)
             removedChildren.forEach { deleteFromDatabase(it) }
-            fileDao.updateFolderMetadata(folder.toFolderMetadataUpdate(user.accountName))
+            updateMetadata()
         }
 
         MainApp.getAppContext().contentResolver.notifyChange(ProviderTableMeta.CONTENT_URI, null)

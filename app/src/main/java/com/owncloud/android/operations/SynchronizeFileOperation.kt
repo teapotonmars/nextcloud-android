@@ -165,7 +165,8 @@ class SynchronizeFileOperation : SyncOperation {
             else -> RemoteOperationResult<Any?>(RemoteOperationResult.ResultCode.OK)
         }
 
-        if (result.code != RemoteOperationResult.ResultCode.SYNC_CONFLICT) {
+        val conflictNeedsClearing = serverChanged || localChanged || currentLocalFile?.isInConflict == true
+        if (result.code != RemoteOperationResult.ResultCode.SYNC_CONFLICT && conflictNeedsClearing) {
             currentLocalFile?.let { storageManager.saveConflict(it, null) }
         }
 

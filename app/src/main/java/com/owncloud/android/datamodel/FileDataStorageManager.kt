@@ -1615,10 +1615,14 @@ class FileDataStorageManager private constructor(
             put(ProviderTableMeta.FILE_ETAG_IN_CONFLICT, if (ocFile.isDown) etagInConflict else null)
         }
 
-        val fileIdArgs = arrayOf(ocFile.fileId.toString())
-        val updated = updateRows(ProviderTableMeta.CONTENT_URI_FILE, cv, ID_SELECTION, fileIdArgs) {
-            logException(FAILED_SAVING_CONFLICT_MSG, it)
+        val fileIdArgs = arrayOf(ocFile.fileId.toString(), user.accountName)
+        val selection = buildString {
+            append(ID_SELECTION).append(" AND ").append(ProviderTableMeta.FILE_ACCOUNT_OWNER).append("=?")
+            if (etagInConflict == null || !ocFile.isDown) {
+                append(" AND ").append(ProviderTableMeta.FILE_ETAG_IN_CONFLICT).append(" IS NOT NULL")
+            }
         }
+        val updated = updateConflictRows(cv, selection, fileIdArgs)
 
         Log_OC.d(TAG, "Number of files updated with CONFLICT: $updated")
         if (updated <= 0) return
@@ -1626,7 +1630,7 @@ class FileDataStorageManager private constructor(
         if (etagInConflict != null && ocFile.isDown) {
             markAncestorsInConflict(ocFile, cv)
         } else {
-            clearConflictInAncestors(ocFile, cv)
+            clearConflictInAncestors(ocFile)
         }
     }
 
@@ -1634,27 +1638,30 @@ class FileDataStorageManager private constructor(
         val ancestorIds = HashSet<String>()
         var parentId = ocFile.parentId
         while (parentId != ROOT_PARENT_ID.toLong()) {
-            ancestorIds.add(parentId.toString())
-            parentId = getFileById(parentId)?.parentId ?: break
+            val parent = getFileById(parentId) ?: break
+            if (!ancestorIds.add(parentId.toString())) break
+            parentId = parent.parentId
         }
 
         if (ancestorIds.isEmpty()) return
 
-        val selection = ancestorIds.joinToString(", ", prefix = ProviderTableMeta._ID + " IN (", postfix = ")") {
-            "?"
-        }
+        val placeholders = ancestorIds.joinToString(", ") { "?" }
+        val selection = "${ProviderTableMeta._ID} IN ($placeholders) AND ${ProviderTableMeta.FILE_ACCOUNT_OWNER}=?"
 
-        updateRows(ProviderTableMeta.CONTENT_URI_FILE, cv, selection, ancestorIds.toTypedArray()) {
-            logException(FAILED_SAVING_CONFLICT_MSG, it)
-        }
+        updateConflictRows(cv, selection, (ancestorIds + user.accountName).toTypedArray())
     }
 
-    private fun clearConflictInAncestors(ocFile: OCFile, cv: ContentValues) {
+    internal fun updateConflictRows(values: ContentValues, selection: String, args: Array<String>): Int =
+        updateRows(ProviderTableMeta.CONTENT_URI_FILE, values, selection, args) {
+            logException(FAILED_SAVING_CONFLICT_MSG, it)
+        }
+
+    private fun clearConflictInAncestors(ocFile: OCFile) {
         var parentPath = parentFolderPath(ocFile.remotePath.removeSuffix(OCFile.PATH_SEPARATOR))
         Log_OC.d(TAG, "checking parents to remove conflict; STARTING with $parentPath")
 
         while (parentPath.isNotEmpty()) {
-            clearConflictIfNoDescendantIsInConflict(parentPath, cv)
+            getFileByPath(parentPath)?.let(::clearFolderConflictIfResolved)
 
             parentPath = parentFolderPath(parentPath.dropLast(1))
             Log_OC.d(TAG, "checking parents to remove conflict; NEXT $parentPath")
@@ -1663,32 +1670,22 @@ class FileDataStorageManager private constructor(
 
     private fun parentFolderPath(path: String): String = path.substring(0, path.lastIndexOf(OCFile.PATH_SEPARATOR) + 1)
 
-    private fun clearConflictIfNoDescendantIsInConflict(folderPath: String, cv: ContentValues) {
-        val whereForDescendantsInConflict = ProviderTableMeta.FILE_ETAG_IN_CONFLICT + " IS NOT NULL AND " +
-            ProviderTableMeta.FILE_CONTENT_TYPE + " != '" + MimeType.DIRECTORY + "' AND " +
-            ProviderTableMeta.FILE_ACCOUNT_OWNER + AND +
-            ProviderTableMeta.FILE_PATH + " LIKE ?"
-
-        val descendantsInConflict = queryRows(
-            ProviderTableMeta.CONTENT_URI_FILE,
-            arrayOf(ProviderTableMeta.FILE_PATH),
-            whereForDescendantsInConflict,
-            arrayOf(user.accountName, "$folderPath%")
-        ) { logException("Failed querying for descendents in conflict ", it) }
-
-        val conflictCount = descendantsInConflict
-            ?.use { cursor -> cursor.mapRows { it.stringValue(ProviderTableMeta.FILE_PATH) } }
-            .orEmpty()
-            .count { it?.startsWith(folderPath) == true }
-        if (conflictCount > 0) {
-            Log_OC.d(TAG, "STILL $conflictCount in $folderPath")
-            return
-        }
-
-        Log_OC.d(TAG, "NO MORE conflicts in $folderPath")
-        val where = ProviderTableMeta.FILE_ACCOUNT_OWNER + AND + ProviderTableMeta.FILE_PATH + "=?"
-        updateRows(ProviderTableMeta.CONTENT_URI_FILE, cv, where, arrayOf(user.accountName, folderPath)) {
-            logException(FAILED_SAVING_CONFLICT_MSG, it)
+    fun clearFolderConflictIfResolved(folder: OCFile) {
+        val path = folder.remotePath
+        // With binary collation, replacing the trailing slash by '0' bounds the literal subtree.
+        val upperBound = path.dropLast(1) + "0"
+        try {
+            val updated = fileDao.clearFolderConflictIfResolved(
+                user.accountName,
+                folder.fileId,
+                path,
+                upperBound,
+                MimeType.DIRECTORY,
+                MimeType.WEBDAV_FOLDER
+            )
+            if (updated > 0) notifyFolderUpdate(folder)
+        } catch (e: RuntimeException) {
+            Log_OC.e(TAG, "Failed reconciling folder conflict", e)
         }
     }
     // endregion

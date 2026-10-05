@@ -796,6 +796,25 @@ public class OCFile implements Parcelable, Comparable<OCFile>, ServerFileInterfa
         return this.etag;
     }
 
+    public void retainLocalStateForFolderSync(@Nullable OCFile localFile) {
+        // The content ETag advances only when file contents have been synchronized.
+        if (localFile == null) {
+            setEtag("");
+            return;
+        }
+        setEtag(localFile.getEtag());
+        setFileId(localFile.getFileId());
+        setLastSyncDateForData(localFile.getLastSyncDateForData());
+        setModificationTimestampAtLastSyncForData(localFile.getModificationTimestampAtLastSyncForData());
+        setStoragePath(localFile.getStoragePath());
+        setSharedViaLink(localFile.isSharedViaLink());
+        setSharedWithSharee(localFile.isSharedWithSharee());
+        setEtagInConflict(localFile.getEtagInConflict());
+        if (isFolder()) {
+            setFileLength(localFile.getFileLength());
+        }
+    }
+
     public String getEtagOnServer() {
         return this.etagOnServer;
     }

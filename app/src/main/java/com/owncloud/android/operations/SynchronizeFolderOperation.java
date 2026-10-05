@@ -159,18 +159,19 @@ public class SynchronizeFolderOperation extends SyncOperation {
                 twoWaySyncOperation.ensureLocalFolderExists(mLocalFolder);
             }
 
-            result = checkForChanges(client);
-
-            if (result.isSuccess()) {
-                if (mRemoteFolderChanged || syncAll) {
+            if (syncAll) {
+                result = fetchAndSyncRemoteFolder(client);
+            } else {
+                result = checkForChanges(client);
+                if (result.isSuccess() && mRemoteFolderChanged) {
                     result = fetchAndSyncRemoteFolder(client);
-                } else {
+                } else if (result.isSuccess()) {
                     prepareOpsFromLocalKnowledge();
                 }
+            }
 
-                if (result.isSuccess()) {
-                    syncContents(client);
-                }
+            if (result.isSuccess()) {
+                syncContents();
             }
 
             if (mCancellationRequested.get()) {
@@ -278,6 +279,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
         OCFile remoteFolder = FileStorageUtils.fillOCFile((RemoteFile) folderAndFiles.get(0));
         remoteFolder.setParentId(mLocalFolder.getParentId());
         remoteFolder.setFileId(mLocalFolder.getFileId());
+        boolean remoteFolderChanged = !remoteFolder.getEtag().equals(mLocalFolder.getEtag());
 
         Log_OC.d(TAG, "Remote folder " + mLocalFolder.getRemotePath() + " changed - starting update of local data ");
 
@@ -338,7 +340,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
             }
 
             /// add to updatedFile data about LOCAL STATE (not existing in server)
-            updateLocalStateData(remoteFile, localFile, updatedFile);
+            updateLocalStateData(remoteFile, localFile, updatedFile, remoteFolderChanged);
 
             /// check and fix, if needed, local storage path
             FileStorageUtils.searchForLocalFileInDefaultPath(updatedFile, user.getAccountName());
@@ -384,33 +386,17 @@ public class SynchronizeFolderOperation extends SyncOperation {
         }
     }
 
-    private void updateLocalStateData(OCFile remoteFile, OCFile localFile, OCFile updatedFile) {
+    private static void updateLocalStateData(OCFile remoteFile,
+                                             OCFile localFile,
+                                             OCFile updatedFile,
+                                             boolean remoteFolderChanged) {
         updatedFile.setLastSyncDateForProperties(System.currentTimeMillis());
-        if (localFile != null) {
-            updatedFile.setFileId(localFile.getFileId());
-            updatedFile.setLastSyncDateForData(localFile.getLastSyncDateForData());
-            updatedFile.setModificationTimestampAtLastSyncForData(
-                    localFile.getModificationTimestampAtLastSyncForData()
-            );
-            updatedFile.setStoragePath(localFile.getStoragePath());
-            // eTag will not be updated unless file CONTENTS are synchronized
-            updatedFile.setEtag(localFile.getEtag());
-            if (updatedFile.isFolder()) {
-                updatedFile.setFileLength(localFile.getFileLength());
-                    // TODO move operations about size of folders to FileContentProvider
-            } else if (mRemoteFolderChanged &&
-                    MimeTypeExtensionsKt.matchesMimeType(remoteFile, MimeTypeUtil::isImage) &&
-                    remoteFile.getModificationTimestamp() !=
-                            localFile.getModificationTimestamp()) {
-                updatedFile.setUpdateThumbnailNeeded(true);
-                Log_OC.d(TAG, "Image " + remoteFile.getFileName() + " updated on the server");
-            }
-            updatedFile.setSharedViaLink(localFile.isSharedViaLink());
-            updatedFile.setSharedWithSharee(localFile.isSharedWithSharee());
-            updatedFile.setEtagInConflict(localFile.getEtagInConflict());
-        } else {
-            // remote eTag will not be updated unless file CONTENTS are synchronized
-            updatedFile.setEtag("");
+        updatedFile.retainLocalStateForFolderSync(localFile);
+        if (localFile != null && !updatedFile.isFolder() && remoteFolderChanged &&
+                MimeTypeExtensionsKt.matchesMimeType(remoteFile, MimeTypeUtil::isImage) &&
+                remoteFile.getModificationTimestamp() != localFile.getModificationTimestamp()) {
+            updatedFile.setUpdateThumbnailNeeded(true);
+            Log_OC.d(TAG, "Image " + remoteFile.getFileName() + " updated on the server");
         }
     }
 
@@ -476,11 +462,11 @@ public class SynchronizeFolderOperation extends SyncOperation {
         }
     }
 
-    private void syncContents(OwnCloudClient client) throws OperationCancelledException {
+    private void syncContents() throws OperationCancelledException {
         startDirectDownloads();
         startContentSynchronizations(mFilesToSyncContents);
         if (mIsPartOfInternalTwoWaySync) {
-            twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, client);
+            twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, getClient());
         }
     }
 

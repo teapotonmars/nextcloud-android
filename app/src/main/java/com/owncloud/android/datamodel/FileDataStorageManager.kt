@@ -466,7 +466,10 @@ class FileDataStorageManager private constructor(
     // endregion
 
     // region Save file
-    fun updateInternalSyncResult(folder: OCFile, timestamp: Long, result: String?) {
+    fun isInternalSyncEnrolled(folder: OCFile): Boolean =
+        fileDao.isInternalSyncEnrolled(user.accountName, folder.fileId, folder.remotePath)
+
+    fun updateInternalSyncResult(folder: OCFile, timestamp: Long?, result: String?) {
         val updated = fileDao.updateInternalSyncResult(user.accountName, folder.fileId, timestamp, result)
         if (updated > 0) notifyFolderUpdate(folder)
     }

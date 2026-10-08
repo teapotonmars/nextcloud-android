@@ -202,6 +202,7 @@ final class FolderSyncFixture implements AutoCloseable {
         }
     }
     void syncTree() { syncTree(ROOT); }
+    java.util.function.BooleanSupplier workerSyncAllowed;
     void syncTree(String root) {
         queue.add(root);
         while (!queue.isEmpty()) {
@@ -227,10 +228,13 @@ final class FolderSyncFixture implements AutoCloseable {
                     });
                     when(operation.getLocalFile()).thenAnswer(call -> actual.getLocalFile());
                     when(operation.getTransferWasRequested()).thenAnswer(call -> actual.getTransferWasRequested());
+                    doAnswer(call -> { actual.setSyncAllowed(call.getArgument(0)); return null; })
+                        .when(operation).setSyncAllowed(any());
                 })) {
                 SynchronizeFolderOperation operation =
                     new SynchronizeFolderOperation(context, path, user, storage);
                 operation.setRecursiveChild(!root.equals(path));
+                if (workerSyncAllowed != null) { operation.setWorkerTraversal(queue::add, workerSyncAllowed); }
                 results.add(operation.run(client));
             }
         }

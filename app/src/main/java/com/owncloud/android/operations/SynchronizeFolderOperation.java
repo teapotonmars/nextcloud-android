@@ -49,6 +49,8 @@ import java.util.Optional;
 import java.util.Vector;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import kotlin.Unit;
 
@@ -94,6 +96,9 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
     private volatile boolean recursiveChild;
 
+    private Consumer<String> childScheduler;
+    private BooleanSupplier syncAllowed = () -> true;
+
     final FolderDownloadWorkerNotificationManager notificationManager;
 
     /**
@@ -126,6 +131,11 @@ public class SynchronizeFolderOperation extends SyncOperation {
      */
     @Override
     protected RemoteOperationResult run(OwnCloudClient client) {
+        return FolderSyncExecutionLock.execute(user.getAccountName(), this::isCancellationRequested,
+            () -> synchronizeFolder(client));
+    }
+
+    private RemoteOperationResult synchronizeFolder(OwnCloudClient client) {
         RemoteOperationResult result;
         mFailsInFileSyncsFound.set(0);
         mConflictsFound.set(0);
@@ -154,7 +164,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
                 }
             }
 
-            if (mCancellationRequested.get()) {
+            if (isCancellationRequested()) {
                 throw new OperationCancelledException();
             }
 
@@ -173,9 +183,18 @@ public class SynchronizeFolderOperation extends SyncOperation {
         return recursiveChild;
     }
 
+    public void setWorkerTraversal(Consumer<String> childScheduler, BooleanSupplier syncAllowed) {
+        this.childScheduler = childScheduler;
+        this.syncAllowed = syncAllowed;
+    }
+
+    private boolean isCancellationRequested() {
+        return mCancellationRequested.get() || !syncAllowed.getAsBoolean();
+    }
+
     private RemoteOperationResult synchronizeRecursiveInventory(OwnCloudClient client)
         throws OperationCancelledException {
-        if (mCancellationRequested.get()) {
+        if (isCancellationRequested()) {
             throw new OperationCancelledException();
         }
         List<OCFile> children = getStorageManager().getFolderContent(mLocalFolder, false);
@@ -219,7 +238,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
             }
         }
         for (OCFile child : children) {
-            if (mCancellationRequested.get()) {
+            if (isCancellationRequested()) {
                 throw new OperationCancelledException();
             }
             if (child.isFolder()) {
@@ -234,7 +253,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
     }
 
     private RemoteOperationResult fetchAndSyncRemoteFolder(OwnCloudClient client) throws OperationCancelledException {
-        if (mCancellationRequested.get()) {
+        if (isCancellationRequested()) {
             throw new OperationCancelledException();
         }
 
@@ -292,7 +311,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
         mFilesToSyncContents.clear();
 
-        if (mCancellationRequested.get()) {
+        if (isCancellationRequested()) {
             throw new OperationCancelledException();
         }
 
@@ -406,7 +425,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
         }
         // Queued operations can start immediately and require the committed child metadata.
         for (OCFile folder : foldersToSync) {
-            if (mCancellationRequested.get()) {
+            if (isCancellationRequested()) {
                 throw new OperationCancelledException();
             }
             startSyncFolderOperation(folder.getRemotePath());
@@ -463,11 +482,12 @@ public class SynchronizeFolderOperation extends SyncOperation {
         String folderName = mLocalFolder.getFileName();
 
         for (int current = 0; current < filesToSyncContents.size(); current++) {
-            if (mCancellationRequested.get()) {
+            if (isCancellationRequested()) {
                 throw new OperationCancelledException();
             }
 
             final var synchronizeFileOperation = filesToSyncContents.get(current);
+            synchronizeFileOperation.setSyncAllowed(() -> !isCancellationRequested());
             final var result = synchronizeFileOperation.execute(mContext);
             final var file = synchronizeFileOperation.getLocalFile();
 
@@ -526,6 +546,10 @@ public class SynchronizeFolderOperation extends SyncOperation {
     }
 
     private void startSyncFolderOperation(String path) {
+        if (childScheduler != null) {
+            childScheduler.accept(path);
+            return;
+        }
         Intent intent = new Intent(mContext, OperationsService.class);
         intent.setAction(OperationsService.ACTION_SYNC_FOLDER);
         intent.putExtra(OperationsService.EXTRA_ACCOUNT, user.toPlatformAccount());

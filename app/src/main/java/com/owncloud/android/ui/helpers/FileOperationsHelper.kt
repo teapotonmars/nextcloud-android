@@ -619,22 +619,17 @@ class FileOperationsHelper(
     // endregion
 
     // region Sync file or folder
-    fun syncFileOrFolder(file: OCFile, postDialogEvent: Boolean = false, syncAll: Boolean = false) {
+    fun syncFileOrFolder(file: OCFile, postDialogEvent: Boolean = false) {
         if (file.isFolder) {
-            startSyncFolderIntent(file, syncAll)
+            startSyncFolderIntent(file)
         } else {
             queueSyncFileIntent(file, postDialogEvent)
         }
     }
 
-    fun syncFolderIncludingNestedFiles(file: OCFile) {
-        syncFileOrFolder(file, postDialogEvent = false, syncAll = true)
-    }
-
-    private fun startSyncFolderIntent(file: ServerFileInterface, syncAll: Boolean) {
+    private fun startSyncFolderIntent(file: ServerFileInterface) {
         val intent = operationIntent(OperationsService.ACTION_SYNC_FOLDER).apply {
             putExtra(OperationsService.EXTRA_REMOTE_PATH, file.remotePath)
-            putExtra(OperationsService.EXTRA_SYNC_ALL, syncAll)
         }
         fileActivity.startService(intent)
     }

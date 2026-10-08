@@ -97,9 +97,7 @@ class FileIT : AbstractOnServerIT() {
             targetContext,
             remotePath,
             user,
-            storageManager,
-            false,
-            false
+            storageManager
         ).execute(client)
 
         assertTrue("Sync of $remotePath failed: ${result.logMessage}", result.isSuccess)

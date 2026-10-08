@@ -510,11 +510,9 @@ object FileStorageUtils {
 
     @VisibleForTesting
     @JvmStatic
-    fun checkIfEnoughSpace(availableSpaceOnDevice: Long, file: OCFile): Boolean = if (file.isFolder) {
-        availableSpaceOnDevice > file.fileLength - localFolderSize(file)
-    } else {
-        availableSpaceOnDevice > file.fileLength
-    }
+    fun checkIfEnoughSpace(availableSpaceOnDevice: Long, file: OCFile): Boolean =
+        availableSpaceOnDevice > file.fileLength ||
+            (file.isFolder && availableSpaceOnDevice > file.fileLength - localFolderSize(file))
 
     private fun localFolderSize(file: OCFile): Long = file.storagePath?.let { getFolderSize(File(it)) } ?: 0L
 }

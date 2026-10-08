@@ -91,7 +91,7 @@ public class OperationsService extends Service {
     public static final String EXTRA_POST_DIALOG_EVENT = "EXTRA_POST_DIALOG_EVENT";
     public static final String EXTRA_SERVER_URL = "SERVER_URL";
     public static final String EXTRA_REMOTE_PATH = "REMOTE_PATH";
-    public static final String EXTRA_SYNC_ALL = "SYNC_ALL";
+    public static final String EXTRA_SYNC_FOLDER_RECURSIVE_CHILD = "SYNC_FOLDER_RECURSIVE_CHILD";
     public static final String EXTRA_NEWNAME = "NEWNAME";
     public static final String EXTRA_REMOVE_ONLY_LOCAL = "REMOVE_LOCAL_COPY";
     public static final String EXTRA_SYNC_FILE_CONTENTS = "SYNC_FILE_CONTENTS";
@@ -746,20 +746,14 @@ public class OperationsService extends Service {
 
                     case ACTION_SYNC_FOLDER:
                         remotePath = operationIntent.getStringExtra(EXTRA_REMOTE_PATH);
-                        boolean syncAll = operationIntent.getBooleanExtra(EXTRA_SYNC_ALL, false);
-
-                        // since this is triggered from service and can run in background no need to fire
-                        // workers for each sub file
-                        boolean useWorkerWithNotification = !syncAll;
-
                         operation = new SynchronizeFolderOperation(
                             this,
                             remotePath,
                             user,
-                            fileDataStorageManager,
-                            useWorkerWithNotification,
-                            syncAll
+                            fileDataStorageManager
                         );
+                        ((SynchronizeFolderOperation) operation).setRecursiveChild(
+                            operationIntent.getBooleanExtra(EXTRA_SYNC_FOLDER_RECURSIVE_CHILD, false));
                         break;
 
                     case ACTION_MOVE_FILE:

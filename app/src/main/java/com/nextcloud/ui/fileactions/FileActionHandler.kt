@@ -61,8 +61,6 @@ class FileActionHandler @Inject constructor(
 
             R.id.action_download_file, R.id.action_sync_file -> sync(file, host)
 
-            R.id.action_sync_all_files -> syncFolder(file, host)
-
             R.id.action_pin_to_homescreen ->
                 shortcutUtil.addShortcutToHomescreen(file, viewThemeUtils, accountManager.user, syncedFolderProvider)
 
@@ -126,40 +124,14 @@ class FileActionHandler @Inject constructor(
     }
 
     private fun sync(file: OCFile, host: FileActionHost) {
-        host.fileActivity?.showSyncLoadingDialog(file.isFolder)
-        host.helper?.syncFileOrFolder(file)
-    }
-
-    private fun syncFolder(folder: OCFile, host: FileActionHost) {
-        if (!FileStorageUtils.checkIfEnoughSpace(folder)) {
+        if (file.isFolder && !FileStorageUtils.checkIfEnoughSpace(file)) {
             SyncFileNotEnoughSpaceDialogFragment
-                .newInstance(folder, FileOperationsHelper.getAvailableSpaceOnDevice())
+                .newInstance(file, FileOperationsHelper.getAvailableSpaceOnDevice())
                 .show(host.fragmentManager, ConfirmationDialogFragment.FTAG_CONFIRMATION)
             return
         }
 
-        ConfirmationDialogFragment.newInstance(
-            R.string.sync_all_action_dialog_description,
-            null,
-            R.string.sync_all_action_dialog_title,
-            R.drawable.ic_sync_all,
-            R.string.common_ok,
-            R.string.common_cancel,
-            NO_NEUTRAL_BUTTON
-        ).run {
-            isCancelable = false
-            setOnConfirmationListener(object : ConfirmationDialogFragment.ConfirmationDialogFragmentListener {
-                override fun onConfirmation(callerTag: String?) {
-                    host.helper?.syncFolderIncludingNestedFiles(folder)
-                }
-                override fun onNeutral(callerTag: String?) = Unit
-                override fun onCancel(callerTag: String?) = Unit
-            })
-            show(host.fragmentManager, ConfirmationDialogFragment.FTAG_CONFIRMATION)
-        }
-    }
-
-    companion object {
-        private const val NO_NEUTRAL_BUTTON = -1
+        host.fileActivity?.showSyncLoadingDialog(file.isFolder)
+        host.helper?.syncFileOrFolder(file)
     }
 }

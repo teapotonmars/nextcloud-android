@@ -134,7 +134,7 @@ class TwoWaySyncOperation(
         }
 
         Log_OC.d(TAG, "Created remote folder for: ${directory.name}")
-        SynchronizeFolderOperation(context, remotePath, user, storageManager, false, true).execute(context)
+        SynchronizeFolderOperation(context, remotePath, user, storageManager).execute(context)
     }
 
     private fun uploadNewFile(parent: OCFile, file: File, client: OwnCloudClient) {

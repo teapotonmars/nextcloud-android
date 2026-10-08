@@ -201,9 +201,8 @@ final class FolderSyncFixture implements AutoCloseable {
             }
         }
     }
-    void syncTree() { syncTree(true); }
-    void syncTree(boolean syncAll) { syncTree(ROOT, syncAll); }
-    void syncTree(String root, boolean syncAll) {
+    void syncTree() { syncTree(ROOT); }
+    void syncTree(String root) {
         queue.add(root);
         while (!queue.isEmpty()) {
             String path = queue.remove();
@@ -230,7 +229,8 @@ final class FolderSyncFixture implements AutoCloseable {
                     when(operation.getTransferWasRequested()).thenAnswer(call -> actual.getTransferWasRequested());
                 })) {
                 SynchronizeFolderOperation operation =
-                    new SynchronizeFolderOperation(context, path, user, storage, false, syncAll);
+                    new SynchronizeFolderOperation(context, path, user, storage);
+                operation.setRecursiveChild(!root.equals(path));
                 results.add(operation.run(client));
             }
         }
@@ -252,7 +252,6 @@ final class FolderSyncFixture implements AutoCloseable {
         snapshots.put(result, copy(file));
         return result;
     }
-
     private OCFile copy(OCFile file) {
         return FolderSyncFileCopy.copy(file);
     }
@@ -278,7 +277,6 @@ final class FolderSyncFixture implements AutoCloseable {
         when(result.getData()).thenReturn(new ArrayList<>(data));
         return result;
     }
-
     private <T extends AutoCloseable> T keep(T resource) {
         mocks.add(resource);
         return resource;

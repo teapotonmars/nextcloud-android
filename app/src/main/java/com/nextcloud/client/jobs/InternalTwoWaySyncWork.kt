@@ -73,9 +73,7 @@ class InternalTwoWaySyncWork(
                         context,
                         folder.remotePath,
                         user,
-                        fileDataStorageManager,
-                        false,
-                        true
+                        fileDataStorageManager
                     )
                 val operationResult = operation?.execute(context)
 

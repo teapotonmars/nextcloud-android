@@ -56,9 +56,7 @@ class FolderQueueOrderingTest {
             fixture.context,
             FolderSyncFixture.ROOT,
             fixture.user,
-            fixture.storage,
-            false,
-            true
+            fixture.storage
         )
         fixture.afterListing = Runnable { operation.cancel() }
         assertFalse(operation.run(fixture.client).isSuccess)

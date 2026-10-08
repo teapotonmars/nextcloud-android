@@ -21,15 +21,14 @@ final class FolderSyncIntentMock implements AutoCloseable {
 
     FolderSyncIntentMock(ArrayDeque<String> queue, List<Boolean> modes, Map<String, OCFile> local) {
         intents = mockConstruction(Intent.class, (intent, ignored) -> {
-            String[] path = new String[1];
-            when(intent.putExtra(eq(OperationsService.EXTRA_SYNC_ALL), anyBoolean())).thenAnswer(call -> {
+            when(intent.putExtra(eq(OperationsService.EXTRA_SYNC_FOLDER_RECURSIVE_CHILD), anyBoolean())).thenAnswer(call -> {
                 modes.add(call.getArgument(1));
                 return intent;
             });
             when(intent.putExtra(eq(OperationsService.EXTRA_REMOTE_PATH), anyString())).thenAnswer(call -> {
-                path[0] = call.getArgument(1);
-                org.junit.Assert.assertTrue("Child queued before save: " + path[0], local.containsKey(path[0]));
-                queue.add(path[0]);
+                String path = call.getArgument(1);
+                org.junit.Assert.assertTrue("Child queued before save: " + path, local.containsKey(path));
+                queue.add(path);
                 return intent;
             });
         });

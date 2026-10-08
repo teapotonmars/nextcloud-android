@@ -23,6 +23,7 @@ import com.nextcloud.client.jobs.folderDownload.FolderDownloadWorkerNotification
 import com.nextcloud.utils.extensions.ExtensionsKt;
 import com.owncloud.android.datamodel.FileDataStorageManager;
 import com.owncloud.android.datamodel.OCFile;
+import com.owncloud.android.datamodel.FolderSyncSnapshot;
 import com.owncloud.android.datamodel.e2e.v1.decrypted.DecryptedFolderMetadataFileV1;
 import com.owncloud.android.datamodel.e2e.v2.decrypted.DecryptedFolderMetadataFile;
 import com.owncloud.android.lib.common.OwnCloudClient;
@@ -41,6 +42,7 @@ import com.owncloud.android.utils.MimeTypeUtil;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -75,6 +77,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
     private OCFile mLocalFolder;
 
     private volatile boolean mIsPartOfInternalTwoWaySync;
+    private final TwoWaySyncOperation twoWaySyncOperation;
 
     /** Counter of conflicts found between local and remote files */
     private final AtomicInteger mConflictsFound = new AtomicInteger();
@@ -82,28 +85,16 @@ public class SynchronizeFolderOperation extends SyncOperation {
     /** Counter of failed operations in synchronization of kept-in-sync files */
     private final AtomicInteger mFailsInFileSyncsFound = new AtomicInteger();
 
-    /**
-     * 'True' means that the remote folder changed and should be fetched
-     */
-    private volatile boolean mRemoteFolderChanged;
-
-    private List<OCFile> mFilesForDirectDownload;
-    // to avoid extra PROPFINDs when there was no change in the folder
-
     private List<SynchronizeFileOperation> mFilesToSyncContents;
     // this will be used for every file when 'folder synchronization' replaces 'folder download'
 
-    private final List<String> mSubfoldersToSync;
-
     private final AtomicBoolean mCancellationRequested;
 
-    private final boolean useWorkerWithNotification;
 
-    private final boolean syncAll;
+
+    private volatile boolean recursiveChild;
 
     final FolderDownloadWorkerNotificationManager notificationManager;
-
-    private final TwoWaySyncOperation twoWaySyncOperation;
 
     /**
      * Creates a new instance of {@link SynchronizeFolderOperation}.
@@ -115,23 +106,16 @@ public class SynchronizeFolderOperation extends SyncOperation {
     public SynchronizeFolderOperation(Context context,
                                       String remotePath,
                                       User user,
-                                      FileDataStorageManager storageManager,
-                                      boolean useWorkerWithNotification,
-                                      boolean syncAll) {
+                                      FileDataStorageManager storageManager) {
         super(storageManager);
 
         mRemotePath = remotePath;
         this.user = user;
         mContext = context;
-        mRemoteFolderChanged = false;
-        mFilesForDirectDownload = new Vector<>();
         mFilesToSyncContents = new Vector<>();
-        mSubfoldersToSync = new ArrayList<>();
         mCancellationRequested = new AtomicBoolean(false);
-        this.useWorkerWithNotification = useWorkerWithNotification;
-        this.syncAll = syncAll;
-        notificationManager = new FolderDownloadWorkerNotificationManager(context, false,null);
         twoWaySyncOperation = new TwoWaySyncOperation(context, user, storageManager, mCancellationRequested);
+        notificationManager = new FolderDownloadWorkerNotificationManager(context, false,null);
     }
 
 
@@ -159,19 +143,11 @@ public class SynchronizeFolderOperation extends SyncOperation {
                 twoWaySyncOperation.ensureLocalFolderExists(mLocalFolder);
             }
 
-            if (syncAll) {
-                result = fetchAndSyncRemoteFolder(client);
-            } else {
-                result = checkForChanges(client);
-                if (result.isSuccess() && mRemoteFolderChanged) {
-                    result = fetchAndSyncRemoteFolder(client);
-                } else if (result.isSuccess()) {
-                    prepareOpsFromLocalKnowledge();
-                }
-            }
+            result = synchronizeRecursiveInventory(client);
 
             if (result.isSuccess()) {
                 syncContents();
+                getStorageManager().updateFolderSyncTime(mLocalFolder, System.currentTimeMillis());
                 if (mLocalFolder.isInConflict()) {
                     // A prior interrupted conflict cleanup may have left only the folder marker.
                     getStorageManager().clearFolderConflictIfResolved(mLocalFolder);
@@ -189,46 +165,73 @@ public class SynchronizeFolderOperation extends SyncOperation {
         return result;
     }
 
-    private RemoteOperationResult checkForChanges(OwnCloudClient client) throws OperationCancelledException {
-        Log_OC.d(TAG, "Checking changes in " + user.getAccountName() + mRemotePath);
+    public void setRecursiveChild(boolean recursiveChild) {
+        this.recursiveChild = recursiveChild;
+    }
 
-        mRemoteFolderChanged = true;
+    public boolean isRecursiveChild() {
+        return recursiveChild;
+    }
 
+    private RemoteOperationResult synchronizeRecursiveInventory(OwnCloudClient client)
+        throws OperationCancelledException {
         if (mCancellationRequested.get()) {
             throw new OperationCancelledException();
         }
-
-        // remote request
-        ReadFileRemoteOperation operation = new ReadFileRemoteOperation(mRemotePath);
-        var result = operation.execute(client);
-        if (result.isSuccess() && result.getData().get(0) instanceof RemoteFile remoteFile) {
-            OCFile remoteFolder = FileStorageUtils.fillOCFile(remoteFile);
-
-            // check if remote and local folder are different
-            mRemoteFolderChanged = !(remoteFolder.getEtag().equalsIgnoreCase(mLocalFolder.getEtag()));
-
-            result = new RemoteOperationResult<>(ResultCode.OK);
-
-            Log_OC.i(TAG, "Checked " + user.getAccountName() + mRemotePath + " : " +
-                (mRemoteFolderChanged ? "changed" : "not changed"));
-        } else {
-            // check failed
-            if (result.getCode() == ResultCode.FILE_NOT_FOUND) {
-                removeLocalFolder();
-            }
-            if (result.isException()) {
-                Log_OC.e(TAG, "Checked " + user.getAccountName() + mRemotePath  + " : " +
-                        result.getLogMessage(), result.getException());
-            } else {
-                Log_OC.e(TAG, "Checked " + user.getAccountName() + mRemotePath + " : " +
-                        result.getLogMessage());
-            }
-
+        List<OCFile> children = getStorageManager().getFolderContent(mLocalFolder, false);
+        FolderSyncSnapshot snapshot;
+        try {
+            snapshot = FolderSyncSnapshot.decode(getStorageManager().getFolderSyncSnapshot(mRemotePath));
+        } catch (RuntimeException exception) {
+            Log_OC.e(TAG, "Could not read directory inventory certificate", exception);
+            return fetchAndSyncRemoteFolder(client);
         }
-
-        return result;
+        if (snapshot == null || !snapshot.matches(mLocalFolder, children, System.currentTimeMillis())) {
+            return fetchAndSyncRemoteFolder(client);
+        }
+        String remoteEtag = recursiveChild ? mLocalFolder.getEtagOnServer() : null;
+        if (!recursiveChild) {
+            ReadFileRemoteOperation operation = new ReadFileRemoteOperation(mRemotePath);
+            var result = operation.execute(client);
+            if (!result.isSuccess()) {
+                if (result.getCode() == ResultCode.FILE_NOT_FOUND) {
+                    removeLocalFolder();
+                }
+                return result;
+            }
+            OCFile remoteFolder = FileStorageUtils.fillOCFile((RemoteFile) result.getData().get(0));
+            if (!FolderSyncSnapshot.eligible(remoteFolder, children) ||
+                !java.util.Objects.equals(remoteFolder.getPermissions(), mLocalFolder.getPermissions())) {
+                return fetchAndSyncRemoteFolder(client);
+            }
+            remoteEtag = remoteFolder.getEtag();
+        }
+        if (!snapshot.getEtag().equals(remoteEtag)) {
+            return fetchAndSyncRemoteFolder(client);
+        }
+        Map<Long, OCFile> localFiles = new HashMap<>();
+        if (children.stream().anyMatch(child -> !child.isFolder())) {
+            for (OCFile localFile : getStorageManager().getFolderContent(mLocalFolder, false)) {
+                localFiles.put(localFile.getFileId(), localFile);
+            }
+            if (children.stream().anyMatch(child -> !child.isFolder() && !localFiles.containsKey(child.getFileId()))) {
+                return fetchAndSyncRemoteFolder(client);
+            }
+        }
+        for (OCFile child : children) {
+            if (mCancellationRequested.get()) {
+                throw new OperationCancelledException();
+            }
+            if (child.isFolder()) {
+                startSyncFolderOperation(child.getRemotePath());
+            } else {
+                OCFile localFile = localFiles.get(child.getFileId());
+                child.setEtag(child.getEtagOnServer());
+                prepareFileSync(child, localFile);
+            }
+        }
+        return new RemoteOperationResult<>(ResultCode.OK);
     }
-
 
     private RemoteOperationResult fetchAndSyncRemoteFolder(OwnCloudClient client) throws OperationCancelledException {
         if (mCancellationRequested.get()) {
@@ -287,9 +290,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
         Log_OC.d(TAG, "Remote folder " + mLocalFolder.getRemotePath() + " changed - starting update of local data ");
 
-        mFilesForDirectDownload.clear();
         mFilesToSyncContents.clear();
-        mSubfoldersToSync.clear();
 
         if (mCancellationRequested.get()) {
             throw new OperationCancelledException();
@@ -321,6 +322,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
         // loop to synchronize every child
         List<OCFile> updatedFiles = new ArrayList<>(folderAndFiles.size() - 1);
+        List<OCFile> foldersToSync = new ArrayList<>();
         OCFile remoteFile;
         OCFile localFile;
         OCFile updatedFile;
@@ -360,9 +362,18 @@ public class SynchronizeFolderOperation extends SyncOperation {
             boolean encrypted = updatedFile.isEncrypted() || mLocalFolder.isEncrypted();
             updatedFile.setEncrypted(encrypted);
 
-            if (syncFileOrFolder(remoteFile, localFile)) {
-                updatedFiles.add(updatedFile);
+            if (mIsPartOfInternalTwoWaySync && twoWaySyncOperation.isDeletedLocally(remoteFile, localFile) &&
+                twoWaySyncOperation.deleteRemoteFile(localFile, getClient())) {
+                continue;
             }
+
+            if (remoteFile.isFolder()) {
+                foldersToSync.add(remoteFile);
+            } else {
+                prepareFileSync(remoteFile, localFile);
+            }
+
+            updatedFiles.add(updatedFile);
         }
 
         // update file name for encrypted files
@@ -376,17 +387,29 @@ public class SynchronizeFolderOperation extends SyncOperation {
         UnifiedShareSharees.fillBlocking(user, updatedFiles);
 
         storageManager.saveSynchronizedFolder(remoteFolder, mLocalFolder, updatedFiles, localFilesMap.values());
-        storageManager.updateFolderSyncTime(mLocalFolder, System.currentTimeMillis());
-
-        startSubfolderSynchronizations();
-    }
-
-    private void startSubfolderSynchronizations() throws OperationCancelledException {
-        for (String remotePath : mSubfoldersToSync) {
+        OCFile savedFolder = storageManager.getFileByPath(mRemotePath);
+        if (savedFolder != null) {
+            mLocalFolder = savedFolder;
+        }
+        if (FolderSyncSnapshot.eligible(mLocalFolder, updatedFiles)) {
+            String inventory = FolderSyncSnapshot.fingerprint(mLocalFolder, updatedFiles);
+            List<OCFile> savedChildren = storageManager.getFolderContent(mLocalFolder, false);
+            if (inventory.equals(FolderSyncSnapshot.fingerprint(mLocalFolder, savedChildren))) {
+                // This certifies only the immediate inventory; every child must validate its own certificate.
+                try {
+                    storageManager.saveFolderSyncSnapshot(mRemotePath,
+                        new FolderSyncSnapshot(remoteFolder.getEtag(), inventory, System.currentTimeMillis()).encode());
+                } catch (RuntimeException exception) {
+                    Log_OC.e(TAG, "Could not save directory inventory certificate", exception);
+                }
+            }
+        }
+        // Queued operations can start immediately and require the committed child metadata.
+        for (OCFile folder : foldersToSync) {
             if (mCancellationRequested.get()) {
                 throw new OperationCancelledException();
             }
-            startSyncFolderOperation(remotePath);
+            startSyncFolderOperation(folder.getRemotePath());
         }
     }
 
@@ -395,6 +418,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
                                              OCFile updatedFile,
                                              boolean remoteFolderChanged) {
         updatedFile.setLastSyncDateForProperties(System.currentTimeMillis());
+        updatedFile.setEtagOnServer(remoteFile.getEtag());
         updatedFile.retainLocalStateForFolderSync(localFile);
         if (localFile != null && !updatedFile.isFolder() && remoteFolderChanged &&
                 MimeTypeExtensionsKt.matchesMimeType(remoteFile, MimeTypeUtil::isImage) &&
@@ -404,32 +428,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
         }
     }
 
-    /**
-     * Schedules synchronization for the given remote file or folder.
-     * <p>
-     * If the remote file is a regular file, a {@link SynchronizeFileOperation} is created
-     * and added to the list of pending file synchronizations.
-     * If the remote file is a folder, it is queued for a folder synchronization operation,
-     * which recursively synchronizes all nested files and subfolders.
-     * Exception: in an internal two-way sync folder, a file or folder the user deleted locally
-     * is removed from the server instead of being re-downloaded.
-     * </p>
-     *
-     * @param remoteFile the remote file or folder to synchronize
-     * @param localFile the corresponding local file or folder
-     * @return {@code false} if {@code remoteFile} was deleted from the server and should no
-     *         longer be tracked locally, {@code true} otherwise
-     */
-    private boolean syncFileOrFolder(OCFile remoteFile, OCFile localFile) {
-        if (mIsPartOfInternalTwoWaySync && twoWaySyncOperation.isDeletedLocally(remoteFile, localFile)) {
-            return !twoWaySyncOperation.deleteRemoteFile(localFile, getClient());
-        }
-
-        if (remoteFile.isFolder()) {
-            mSubfoldersToSync.add(remoteFile.getRemotePath());
-            return true;
-        }
-
+    private void prepareFileSync(OCFile remoteFile, OCFile localFile) {
         SynchronizeFileOperation operation = new SynchronizeFileOperation(
             localFile,
             remoteFile,
@@ -437,80 +436,17 @@ public class SynchronizeFolderOperation extends SyncOperation {
             true,
             mContext,
             getStorageManager(),
-            useWorkerWithNotification
+            false
         );
         mFilesToSyncContents.add(operation);
-        return true;
-    }
-
-    private void prepareOpsFromLocalKnowledge() throws OperationCancelledException {
-        List<OCFile> children = getStorageManager().getFolderContent(mLocalFolder, false);
-        for (OCFile child : children) {
-            if (!child.isFolder()) {
-                if (!child.isDown()) {
-                    mFilesForDirectDownload.add(child);
-                } else {
-                    /// this should result in direct upload of files that were locally modified
-                    SynchronizeFileOperation operation = new SynchronizeFileOperation(
-                        child,
-                        child.getEtagInConflict() != null ? child : null,
-                        user,
-                        true,
-                        mContext,
-                        getStorageManager(),
-                        useWorkerWithNotification
-                    );
-                    mFilesToSyncContents.add(operation);
-                }
-            }
-        }
     }
 
     private void syncContents() throws OperationCancelledException {
-        startDirectDownloads();
         startContentSynchronizations(mFilesToSyncContents);
         if (mIsPartOfInternalTwoWaySync) {
             twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, getClient());
         }
     }
-
-    private void startDirectDownloads() {
-        final var fileDownloadHelper = FileDownloadHelper.Companion.instance();
-
-        if (useWorkerWithNotification) {
-            fileDownloadHelper.downloadFolder(mLocalFolder, user.getAccountName());
-        } else {
-            try {
-                for (OCFile file: mFilesForDirectDownload) {
-                    if (mCancellationRequested.get()) {
-                        break;
-                    }
-
-                    if (file == null) {
-                        continue;
-                    }
-
-                    final var operation = new DownloadFileOperation(user, file, mContext);
-                    var result = operation.execute(getClient());
-
-                    String filename = file.getFileName();
-                    if (filename == null) {
-                        continue;
-                    }
-
-                    if (result.isSuccess()) {
-                        fileDownloadHelper.saveFile(file, operation, getStorageManager());
-                        Log_OC.d(TAG, "startDirectDownloads completed for: " + file.getFileName());
-                    } else {
-                        Log_OC.d(TAG, "startDirectDownloads failed for: " + file.getFileName());
-                    }
-                }
-            } catch (Exception e) {
-                Log_OC.d(TAG, "Exception caught at startDirectDownloads" + e);
-            }
-        }
-    }
-
 
     /**
      * Performs a list of synchronization operations, determining if a download or upload is needed
@@ -594,7 +530,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
         intent.setAction(OperationsService.ACTION_SYNC_FOLDER);
         intent.putExtra(OperationsService.EXTRA_ACCOUNT, user.toPlatformAccount());
         intent.putExtra(OperationsService.EXTRA_REMOTE_PATH, path);
-        intent.putExtra(OperationsService.EXTRA_SYNC_ALL, syncAll);
+        intent.putExtra(OperationsService.EXTRA_SYNC_FOLDER_RECURSIVE_CHILD, true);
         mContext.startService(intent);
     }
 

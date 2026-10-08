@@ -1002,7 +1002,7 @@ open class OCFileListFragment :
         val lastIndex = files.size - 1
         files.forEachIndexed { index, file ->
             if (FileStorageUtils.checkIfEnoughSpace(file)) {
-                containerActivity?.fileOperationsHelper?.syncFileOrFolder(file, index == lastIndex, false)
+                containerActivity?.fileOperationsHelper?.syncFileOrFolder(file, index == lastIndex)
             } else {
                 Log_OC.w(TAG, "Not enough space to sync ${file.remotePath}")
                 showNotEnoughSpaceDialog(file, FileOperationsHelper.getAvailableSpaceOnDevice())

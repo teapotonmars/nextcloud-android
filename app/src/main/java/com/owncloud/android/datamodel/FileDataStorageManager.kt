@@ -1202,6 +1202,19 @@ class FileDataStorageManager private constructor(
             Log_OC.d(TAG, "createDirectoryTree: created $remotePath in Database")
         }
 
+    fun getFolderSyncSnapshot(remotePath: String): String? {
+        val folder = getFileByPath(remotePath) ?: return ""
+        if (!FolderSyncSnapshot.supportsSkipping(folder, this)) return ""
+        return fileDao.getFolderSyncSnapshot(user.accountName, folder.fileId)
+    }
+
+    fun saveFolderSyncSnapshot(remotePath: String, snapshot: String) {
+        val folder = getFileByPath(remotePath) ?: return
+        if (FolderSyncSnapshot.supportsSkipping(folder, this)) {
+            fileDao.setFolderSyncSnapshot(user.accountName, folder.fileId, snapshot)
+        }
+    }
+
     fun updateFolderSize(folder: OCFile) {
         if (fileDao.updateFolderSize(user.accountName, folder.fileId, folder.fileLength) > 0) notifyFolderUpdate(folder)
     }
@@ -1255,6 +1268,7 @@ class FileDataStorageManager private constructor(
             upsertFolderContent(folder, updatedFiles)
             removedChildren.forEach { deleteFromDatabase(it) }
             updateMetadata()
+            folder.mountType?.let { fileDao.updateFolderMountType(user.accountName, folder.fileId, it.ordinal) }
         }
 
         MainApp.getAppContext().contentResolver.notifyChange(ProviderTableMeta.CONTENT_URI, null)
@@ -1268,6 +1282,7 @@ class FileDataStorageManager private constructor(
             val entity = remoteEntity.copy(
                 id = existingFile?.id,
                 parent = folder.fileId,
+                folderSyncSnapshot = existingFile?.folderSyncSnapshot,
                 internalTwoWaySync = localState.internalTwoWaySync,
                 internalTwoWaySyncResult = localState.internalTwoWaySyncResult,
                 mountType = remoteEntity.mountType ?: existingFile?.mountType

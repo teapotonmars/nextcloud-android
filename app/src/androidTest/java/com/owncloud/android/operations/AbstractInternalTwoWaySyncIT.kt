@@ -31,7 +31,7 @@ abstract class AbstractInternalTwoWaySyncIT : AbstractOnServerIT() {
     }
 
     protected fun sync(remotePath: String): RemoteOperationResult<*> =
-        SynchronizeFolderOperation(targetContext, remotePath, user, storageManager, false, true)
+        SynchronizeFolderOperation(targetContext, remotePath, user, storageManager)
             .execute(targetContext)
 
     protected fun syncAndAssertSuccess(remotePath: String) = assertTrue(sync(remotePath).isSuccess)

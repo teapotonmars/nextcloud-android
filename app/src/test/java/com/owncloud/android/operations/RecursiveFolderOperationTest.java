@@ -25,7 +25,7 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.verify;
 
-public class SyncAllFolderOperationTest {
+public class RecursiveFolderOperationTest {
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
     private FolderSyncFixture fixture;
@@ -175,7 +175,7 @@ public class SyncAllFolderOperationTest {
     public void cancellationBeforeDiscoveryLeavesCacheUntouchedAndRetryWorks() {
         String originalEtag = fixture.local.get(ROOT).getEtag();
         SynchronizeFolderOperation operation = new SynchronizeFolderOperation(
-            fixture.context, ROOT, fixture.user, fixture.storage, false, true);
+            fixture.context, ROOT, fixture.user, fixture.storage);
         operation.cancel();
 
         assertFalse(operation.run(fixture.client).isSuccess());
@@ -231,35 +231,21 @@ public class SyncAllFolderOperationTest {
     }
 
     @Test
-    public void ordinaryUnchangedFolderSyncUsesOnlyEtagCheck() {
+    public void ordinarySyncListsUnverifiedFolderEvenWhenItsEtagMatches() {
         warmUp();
         SynchronizeFolderOperation operation = new SynchronizeFolderOperation(
-            fixture.context, ROOT, fixture.user, fixture.storage, false, false);
+            fixture.context, ROOT, fixture.user, fixture.storage);
         assertTrue(operation.run(fixture.client).isSuccess());
-        assertEquals(List.of(ROOT), fixture.checks);
-        assertTrue(fixture.listings.isEmpty());
-    }
-
-    @Test
-    public void ordinaryChangedFolderSyncCachesItsListingEtag() {
-        warmUp();
-        String added = ROOT + "new-folder/";
-        fixture.addRemote(added, true);
-        fixture.remote.get(ROOT).setEtag("new-folder-etag");
-        SynchronizeFolderOperation operation = new SynchronizeFolderOperation(
-            fixture.context, ROOT, fixture.user, fixture.storage, false, false);
-        assertTrue(operation.run(fixture.client).isSuccess());
-        assertEquals(List.of(ROOT), fixture.checks);
         assertEquals(List.of(ROOT), fixture.listings);
-        assertTrue(fixture.local.containsKey(added));
-        assertEquals("new-folder-etag", fixture.local.get(ROOT).getEtag());
+        assertFalse(fixture.recursiveModes.isEmpty());
+        assertTrue(fixture.recursiveModes.stream().allMatch(Boolean::booleanValue));
     }
 
     @Test
     public void cancellationDuringDiscoveryLeavesCacheUntouchedAndRetryWorks() {
         String originalEtag = fixture.local.get(ROOT).getEtag();
         SynchronizeFolderOperation operation = new SynchronizeFolderOperation(
-            fixture.context, ROOT, fixture.user, fixture.storage, false, true);
+            fixture.context, ROOT, fixture.user, fixture.storage);
         fixture.afterListing = operation::cancel;
         assertFalse(operation.run(fixture.client).isSuccess());
         assertEquals(originalEtag, fixture.local.get(ROOT).getEtag());

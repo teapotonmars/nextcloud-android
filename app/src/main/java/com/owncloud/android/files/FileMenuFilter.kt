@@ -101,7 +101,6 @@ class FileMenuFilter internal constructor(
         if (!selection.firstFile.isOfflineOperation) add(R.id.action_retry)
         if (nothingToSync || synchronizing || selection.containsEncrypted) {
             add(R.id.action_sync_file)
-            add(R.id.action_sync_all_files)
         }
     }
 

@@ -20,18 +20,19 @@ import com.owncloud.android.lib.common.OwnCloudClient
 import com.owncloud.android.lib.common.utils.Log_OC
 import com.owncloud.android.operations.CreateFolderOperation
 import com.owncloud.android.operations.RemoveFileOperation
-import com.owncloud.android.operations.SynchronizeFolderOperation
 import com.owncloud.android.operations.factory.UploadFileOperationFactory
 import com.owncloud.android.utils.FileStorageUtils
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.BooleanSupplier
+import java.util.function.Consumer
 import javax.inject.Inject
 
 class TwoWaySyncOperation(
     private val context: Context,
     private val user: User,
     private val storageManager: FileDataStorageManager,
-    private val cancellationRequested: AtomicBoolean
+    private val cancellationRequested: BooleanSupplier,
+    private val childScheduler: Consumer<String>
 ) {
 
     companion object {
@@ -64,14 +65,23 @@ class TwoWaySyncOperation(
             return false
         }
 
-        return if (local.isFolder) isFolderDeletedLocally(remote, local) else isFileDeletedLocally(remote, local)
+        return isDeletedLocally(remote.etag, local)
     }
 
-    private fun isFileDeletedLocally(remote: OCFile, local: OCFile): Boolean {
+    fun isDeletedLocally(remoteEtag: String, local: OCFile): Boolean {
+        if (!isLocalFolderPresent) return false
+        return if (local.isFolder) {
+            isFolderDeletedLocally(remoteEtag, local)
+        } else {
+            isFileDeletedLocally(remoteEtag, local)
+        }
+    }
+
+    private fun isFileDeletedLocally(remoteEtag: String, local: OCFile): Boolean {
         val storagePath = local.storagePath?.takeIf { it.isNotEmpty() } ?: return false
         val localFile = File(storagePath)
 
-        return local.etag.equals(remote.etag, ignoreCase = true) &&
+        return local.etag.equals(remoteEtag, ignoreCase = true) &&
             !FileUploadHelper.instance().isUploading(local.remotePath, user.accountName) &&
             !localFile.exists() &&
             localFile.parentFile?.exists() == true
@@ -79,8 +89,8 @@ class TwoWaySyncOperation(
 
     // we need eTag comparison because this return value used for deletion thus we must be sure
     // because deleting it would also delete that new file
-    private fun isFolderDeletedLocally(remote: OCFile, local: OCFile): Boolean =
-        local.etag.equals(remote.etag, ignoreCase = true) &&
+    private fun isFolderDeletedLocally(remoteEtag: String, local: OCFile): Boolean =
+        local.etag.equals(remoteEtag, ignoreCase = true) &&
             !File(FileStorageUtils.getDefaultSavePathFor(user.accountName, local)).exists() &&
             hasDownloadedContent(local)
 
@@ -115,7 +125,7 @@ class TwoWaySyncOperation(
             .filterNot { it.name in knownNames }
             .sortedByDescending { it.isDirectory }
             .asSequence()
-            .takeWhile { !cancellationRequested.get() }
+            .takeWhile { !cancellationRequested.asBoolean }
             .forEach { entry ->
                 when {
                     entry.isDirectory -> createRemoteFolder(folder, entry, client)
@@ -134,7 +144,7 @@ class TwoWaySyncOperation(
         }
 
         Log_OC.d(TAG, "Created remote folder for: ${directory.name}")
-        SynchronizeFolderOperation(context, remotePath, user, storageManager).execute(context)
+        childScheduler.accept(remotePath)
     }
 
     private fun uploadNewFile(parent: OCFile, file: File, client: OwnCloudClient) {

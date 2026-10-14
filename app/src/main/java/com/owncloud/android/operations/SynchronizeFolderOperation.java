@@ -119,7 +119,8 @@ public class SynchronizeFolderOperation extends SyncOperation {
         mContext = context;
         mFilesToSyncContents = new Vector<>();
         mCancellationRequested = new AtomicBoolean(false);
-        twoWaySyncOperation = new TwoWaySyncOperation(context, user, storageManager, mCancellationRequested);
+        twoWaySyncOperation = new TwoWaySyncOperation(context, user, storageManager,
+            this::isCancellationRequested, this::startSyncFolderOperation);
         notificationManager = new FolderDownloadWorkerNotificationManager(context, false,null);
     }
 
@@ -156,7 +157,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
             result = synchronizeRecursiveInventory(client);
 
             if (result.isSuccess()) {
-                syncContents();
+                syncContents(client);
                 getStorageManager().updateFolderSyncTime(mLocalFolder, System.currentTimeMillis());
                 if (mLocalFolder.isInConflict()) {
                     // A prior interrupted conflict cleanup may have left only the folder marker.
@@ -228,6 +229,10 @@ public class SynchronizeFolderOperation extends SyncOperation {
         if (!snapshot.getEtag().equals(remoteEtag)) {
             return fetchAndSyncRemoteFolder(client);
         }
+        if (mIsPartOfInternalTwoWaySync && children.stream().anyMatch(child ->
+            twoWaySyncOperation.isDeletedLocally(child.getEtagOnServer(), child))) {
+            return fetchAndSyncRemoteFolder(client);
+        }
         Map<Long, OCFile> localFiles = new HashMap<>();
         if (children.stream().anyMatch(child -> !child.isFolder())) {
             for (OCFile localFile : getStorageManager().getFolderContent(mLocalFolder, false)) {
@@ -263,7 +268,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
         Log_OC.d(TAG, "Synchronizing remote id" + mLocalFolder.getRemoteId());
 
         if (result.isSuccess()) {
-            synchronizeData(result.getData());
+            synchronizeData(result.getData(), client);
             if (mConflictsFound.get() > 0  || mFailsInFileSyncsFound.get() > 0) {
                 result = new RemoteOperationResult<>(ResultCode.SYNC_CONFLICT);
                     // should be a different result code, but will do the job
@@ -298,7 +303,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
      *
      * @param folderAndFiles Remote folder and children files in Folder
      */
-    private void synchronizeData(List<Object> folderAndFiles) throws OperationCancelledException {
+    private void synchronizeData(List<Object> folderAndFiles, OwnCloudClient client) throws OperationCancelledException {
 
 
         // parse data from remote folder
@@ -382,7 +387,7 @@ public class SynchronizeFolderOperation extends SyncOperation {
             updatedFile.setEncrypted(encrypted);
 
             if (mIsPartOfInternalTwoWaySync && twoWaySyncOperation.isDeletedLocally(remoteFile, localFile) &&
-                twoWaySyncOperation.deleteRemoteFile(localFile, getClient())) {
+                twoWaySyncOperation.deleteRemoteFile(localFile, client)) {
                 continue;
             }
 
@@ -460,10 +465,10 @@ public class SynchronizeFolderOperation extends SyncOperation {
         mFilesToSyncContents.add(operation);
     }
 
-    private void syncContents() throws OperationCancelledException {
+    private void syncContents(OwnCloudClient client) throws OperationCancelledException {
         startContentSynchronizations(mFilesToSyncContents);
         if (mIsPartOfInternalTwoWaySync) {
-            twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, getClient());
+            twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, client);
         }
     }
 

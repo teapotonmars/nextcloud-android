@@ -285,7 +285,6 @@ final class FolderSyncFixture implements AutoCloseable {
         mocks.add(resource);
         return resource;
     }
-
     private void resetDownloadHelper() throws Exception {
         Field instance = FileDownloadHelper.class.getDeclaredField("instance");
         instance.setAccessible(true);

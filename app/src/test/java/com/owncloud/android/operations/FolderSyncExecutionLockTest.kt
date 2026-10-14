@@ -7,17 +7,65 @@
 package com.owncloud.android.operations
 
 import com.owncloud.android.lib.common.operations.RemoteOperationResult
+import com.owncloud.android.lib.common.operations.OperationCancelledException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class FolderSyncExecutionLockTest {
+    @Test
+    fun folderDownloadJobsShareTheManualSyncLockAndReturnTheirOwnResultType() =
+        withActiveOperation { account, release, executor ->
+            val waiting = CountDownLatch(1)
+            val entered = AtomicBoolean(false)
+            val next = executor.submit<String> {
+                FolderSyncExecutionLock.withLock(account, {
+                    waiting.countDown()
+                    false
+                }) {
+                    entered.set(true)
+                    "downloads-complete"
+                }
+            }
+            assertTrue(waiting.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertFalse(entered.get())
+            release.countDown()
+            assertEquals("downloads-complete", next.get(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertTrue(entered.get())
+        }
+
+    @Test
+    fun cancelledFolderDownloadJobsLeaveTheLockQueueWithoutStartingDownloads() =
+        withActiveOperation { account, _, executor ->
+            val waiting = CountDownLatch(1)
+            val cancelled = AtomicBoolean(false)
+            val entered = AtomicBoolean(false)
+            val next = executor.submit<String> {
+                FolderSyncExecutionLock.withLock(account, {
+                    waiting.countDown()
+                    cancelled.get()
+                }) {
+                    entered.set(true)
+                    "downloads-complete"
+                }
+            }
+            assertTrue(waiting.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            cancelled.set(true)
+            val failure = assertThrows(ExecutionException::class.java) {
+                next.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            }
+            assertTrue(failure.cause is OperationCancelledException)
+            assertFalse(entered.get())
+        }
+
     @Test
     fun manualAndWorkerOperationsForOneAccountCannotOverlap() = withActiveOperation { account, release, executor ->
         val waiting = CountDownLatch(1)

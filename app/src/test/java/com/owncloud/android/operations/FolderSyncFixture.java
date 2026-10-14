@@ -54,7 +54,7 @@ final class FolderSyncFixture implements AutoCloseable {
     final Map<String, OCFile> remote = new LinkedHashMap<>();
     final Set<String> failedListings = new HashSet<>();
     final Set<String> failedDownloads = new HashSet<>();
-    final List<String> downloads = new ArrayList<>();
+    final List<String> downloads = java.util.Collections.synchronizedList(new ArrayList<>());
     final List<String> uploads = new ArrayList<>();
     final List<String> listings = new ArrayList<>();
     final List<String> checks = new ArrayList<>();
@@ -106,13 +106,7 @@ final class FolderSyncFixture implements AutoCloseable {
                 local.put(file.getRemotePath(), file);
                 return null;
             }).when(helper).saveFile(any(), any(), any())));
-        keep(mockConstruction(DownloadFileOperation.class, (download, construction) -> {
-            OCFile file = (OCFile) construction.arguments().get(1);
-            when(download.execute(client)).thenAnswer(call -> {
-                downloads.add(file.getRemotePath());
-                return result(!failedDownloads.contains(file.getRemotePath()), List.of());
-            });
-        }));
+        keep(new FolderSyncDownloadMock(this));
         MockedStatic<FileStorageUtils> fileUtils = keep(mockStatic(FileStorageUtils.class));
         fileUtils.when(() -> FileStorageUtils.fillOCFile(any(RemoteFile.class)))
             .thenAnswer(call -> copy(snapshots.get(call.getArgument(0))));

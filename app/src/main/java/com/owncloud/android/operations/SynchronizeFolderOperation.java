@@ -92,8 +92,6 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
     private final AtomicBoolean mCancellationRequested;
 
-
-
     private volatile boolean recursiveChild;
 
     private Consumer<String> childScheduler;
@@ -155,7 +153,6 @@ public class SynchronizeFolderOperation extends SyncOperation {
             }
 
             result = synchronizeRecursiveInventory(client);
-
             if (result.isSuccess()) {
                 syncContents(client);
                 getStorageManager().updateFolderSyncTime(mLocalFolder, System.currentTimeMillis());
@@ -466,11 +463,26 @@ public class SynchronizeFolderOperation extends SyncOperation {
     }
 
     private void syncContents(OwnCloudClient client) throws OperationCancelledException {
-        startContentSynchronizations(mFilesToSyncContents);
+        try (var downloads = new FolderDownloadBatch(client, this::isCancellationRequested,
+            file -> new DownloadFileOperation(user, file, mContext))) {
+            startContentSynchronizations(mFilesToSyncContents, downloads);
+            downloads.finish();
+        }
         if (mIsPartOfInternalTwoWaySync) {
             twoWaySyncOperation.uploadNewLocalEntries(mLocalFolder, client);
         }
     }
+
+    private void completeDownload(DownloadFileOperation operation, RemoteOperationResult<Unit> result) {
+        final var file = operation.getFile();
+        if (result.isSuccess()) {
+            FileDownloadHelper.Companion.instance().saveFile(file, operation, getStorageManager());
+        } else {
+            mFailsInFileSyncsFound.incrementAndGet();
+            Log_OC.e(TAG, "Download failed for " + file.getRemotePath() + ": " + result.getLogMessage());
+        }
+    }
+
 
     /**
      * Performs a list of synchronization operations, determining if a download or upload is needed
@@ -480,7 +492,8 @@ public class SynchronizeFolderOperation extends SyncOperation {
      *
      * @param filesToSyncContents       Synchronization operations to execute.
      */
-    private void startContentSynchronizations(List<SynchronizeFileOperation> filesToSyncContents) throws OperationCancelledException {
+    private void startContentSynchronizations(List<SynchronizeFileOperation> filesToSyncContents,
+                                             FolderDownloadBatch downloads) throws OperationCancelledException {
         Log_OC.v(TAG, "Starting content synchronization... ");
 
         int total = filesToSyncContents.size();
@@ -493,11 +506,19 @@ public class SynchronizeFolderOperation extends SyncOperation {
 
             final var synchronizeFileOperation = filesToSyncContents.get(current);
             synchronizeFileOperation.setSyncAllowed(() -> !isCancellationRequested());
+            final int position = current;
+            synchronizeFileOperation.setDownloadScheduler(file -> downloads.download(file, (operation, result) -> {
+                completeDownload(operation, result);
+                if (result.isSuccess()) {
+                    notificationManager.showProgressNotification(folderName, file.getFileName(), position, total);
+                }
+            }));
             final var result = synchronizeFileOperation.execute(mContext);
             final var file = synchronizeFileOperation.getLocalFile();
 
             if (result.isSuccess() && file != null) {
-                if (synchronizeFileOperation.getTransferWasRequested()) {
+                if (synchronizeFileOperation.getTransferWasRequested() &&
+                    !downloads.hasDownload(file.getRemotePath())) {
                     notificationManager.showProgressNotification(folderName, file.getFileName(), current, total);
                 }
             } else {
@@ -520,6 +541,9 @@ public class SynchronizeFolderOperation extends SyncOperation {
             }
         }
 
+        if (downloads != null) {
+            downloads.finish();
+        }
         ExtensionsKt.mainThread(0L, () -> {
             notificationManager.dismiss();
             return Unit.INSTANCE;

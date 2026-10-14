@@ -8,6 +8,7 @@
 package com.nextcloud.repository
 
 import android.content.Context
+import com.nextcloud.client.account.User
 import com.nextcloud.client.account.UserAccountManager
 import com.nextcloud.client.di.ApplicationScope
 import com.nextcloud.common.NextcloudClient
@@ -32,6 +33,18 @@ class RemoteClientRepository @Inject constructor(
     }
 
     private val clientFactory = OwnCloudClientManagerFactory.getDefaultSingleton()
+
+    override fun getNextcloudClient(user: User, client: OwnCloudClient): NextcloudClient {
+        val transport = clientFactory.getNextcloudClientFor(user.toOwnCloudAccount(), context).client
+        // Transfer credentials and redirect state must remain independent while connections are reused.
+        return NextcloudClient(
+            client.baseUri,
+            client.userId,
+            client.credentials.toOkHttpCredentials(),
+            transport,
+            context
+        ).also { it.followRedirects = client.isFollowRedirects }
+    }
 
     override fun getNextcloudClient(onComplete: (NextcloudClient) -> Unit) {
         scope.launch(Dispatchers.IO) {

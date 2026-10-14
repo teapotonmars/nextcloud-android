@@ -53,6 +53,8 @@ class SynchronizeFileOperation : SyncOperation {
 
     var syncAllowed = BooleanSupplier { true }
 
+    var downloadScheduler: FileDownloadScheduler? = null
+
     constructor(
         remotePath: String,
         user: User,
@@ -247,6 +249,11 @@ class SynchronizeFileOperation : SyncOperation {
     private fun requestForDownload(file: OCFile?) {
         val file = file ?: return
         if (!syncAllowed.asBoolean) throw OperationCancelledException()
+        downloadScheduler?.let {
+            it.download(file)
+            transferWasRequested = true
+            return
+        }
         val fileDownloadHelper = FileDownloadHelper.instance()
 
         if (useWorkerWithNotification) {

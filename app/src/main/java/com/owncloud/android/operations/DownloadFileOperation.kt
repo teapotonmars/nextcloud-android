@@ -11,8 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.MimeTypeMap
 import com.nextcloud.client.account.User
+import com.nextcloud.repository.ClientRepository
 import com.nextcloud.utils.extensions.showToast
-import com.nextcloud.utils.extensions.toNextcloudClient
+import com.owncloud.android.MainApp
 import com.owncloud.android.R
 import com.owncloud.android.datamodel.ArbitraryDataProviderImpl
 import com.owncloud.android.datamodel.FileDataStorageManager
@@ -35,8 +36,8 @@ import java.lang.ref.WeakReference
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
+import javax.inject.Inject
 
 class DownloadFileOperation(
     val user: User,
@@ -48,20 +49,24 @@ class DownloadFileOperation(
     var downloadType: DownloadType?
 ) : RemoteOperation<Unit>() {
 
+    @Inject
+    lateinit var clientRepository: ClientRepository
+
+    init {
+        MainApp.getAppComponent().inject(this)
+    }
+
     var etag: String? = ""
         private set
 
     private val context = WeakReference(context)
     private val dataTransferListeners = ConcurrentHashMap.newKeySet<OnDatatransferProgressListener>()
     private var timestampForModification: Long = 0
-    private val cancellationRequested = AtomicBoolean(false)
+    private val cancellation = DownloadCancellation()
     private val temporaryDirectory by lazy {
         DownloadStagingDirectoryManager.instance.create(File(FileStorageUtils.getTemporalPath(user.accountName)))
     }
     private val mainThreadHandler = Handler(Looper.getMainLooper())
-
-    @Volatile
-    private var downloadOperation: DownloadFileRemoteOperation? = null
 
     constructor(user: User, file: OCFile, context: Context?) : this(
         user,
@@ -121,9 +126,7 @@ class DownloadFileOperation(
     @Suppress("DEPRECATION")
     @Deprecated("Deprecated in Java")
     override fun run(client: OwnCloudClient): RemoteOperationResult<Unit> {
-        synchronized(cancellationRequested) {
-            if (cancellationRequested.get()) return RemoteOperationResult(OperationCancelledException())
-        }
+        if (cancellation.isCancelled) return RemoteOperationResult(OperationCancelledException())
 
         if (file.isFolder) {
             Log_OC.e(TAG, "Cannot download a folder as a file: ${file.remotePath}")
@@ -147,9 +150,10 @@ class DownloadFileOperation(
 
     private fun downloadAndSave(client: OwnCloudClient, operationContext: Context): RemoteOperationResult<Unit> {
         val tmpFile = File(tmpPath)
-        val (downloadOp, downloadResult) = executeDownload(client, operationContext)
+        val (downloadOp, downloadResult) = executeDownload(client)
 
         if (!downloadResult.isSuccess) return downloadResult
+        if (cancellation.isCancelled) return RemoteOperationResult(OperationCancelledException())
 
         timestampForModification = downloadOp.modificationTimestamp
         etag = downloadOp.etag
@@ -174,15 +178,15 @@ class DownloadFileOperation(
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun executeDownload(client: OwnCloudClient, operationContext: Context): DownloadResult {
+    private fun executeDownload(client: OwnCloudClient): DownloadResult {
         val operation = DownloadFileRemoteOperation(file.remotePath, tmpFolder, file.fileLength).also { op ->
             if (downloadType == DownloadType.DOWNLOAD) {
                 dataTransferListeners.forEach { op.addProgressListener(it) }
             }
-            downloadOperation = op
-            if (cancellationRequested.get()) op.cancel()
         }
-        val result = operation.execute(client.toNextcloudClient(operationContext)) as RemoteOperationResult<Unit>
+        val result = cancellation.execute(operation) {
+            operation.execute(clientRepository.getNextcloudClient(user, client)) as RemoteOperationResult<Unit>
+        }
         return DownloadResult(operation, result)
     }
 
@@ -276,8 +280,7 @@ class DownloadFileOperation(
     }
 
     fun cancel() {
-        cancellationRequested.set(true)
-        downloadOperation?.cancel()
+        cancellation.cancel()
     }
 
     fun addProgressListener(listener: OnDatatransferProgressListener) {

@@ -12,6 +12,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.nextcloud.client.account.User
 import com.nextcloud.client.account.UserAccountManager
 import com.nextcloud.client.jobs.BackgroundJobManagerImpl
 import com.nextcloud.client.jobs.download.FileDownloadHelper
@@ -19,15 +20,20 @@ import com.nextcloud.utils.AppConstants
 import com.owncloud.android.datamodel.FileDataStorageManager
 import com.owncloud.android.datamodel.OCFile
 import com.owncloud.android.lib.common.OwnCloudClientManagerFactory
+import com.owncloud.android.lib.common.operations.OperationCancelledException
 import com.owncloud.android.lib.common.utils.Log_OC
 import com.owncloud.android.operations.DownloadFileOperation
 import com.owncloud.android.operations.DownloadType
+import com.owncloud.android.operations.FolderDownloadBatch
+import com.owncloud.android.operations.FolderSyncExecutionLock
 import com.owncloud.android.utils.FileStorageUtils
 import com.owncloud.android.utils.theme.ViewThemeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.function.BooleanSupplier
 
 /**
  * Only used for downloading files in first level of the folder, not subfolders.
@@ -90,67 +96,17 @@ class FolderDownloadWorker(
         trySetForeground(folder)
         pendingDownloads.add(folder.fileId)
 
-        val downloadHelper = FileDownloadHelper.instance()
-
         return withContext(Dispatchers.IO) {
             try {
-                val account = user.toOwnCloudAccount()
-                val client = OwnCloudClientManagerFactory.getDefaultSingleton()
-                    .getClientFor(account, context)
-                val files = getFiles(folder, storageManager)
-                if (files.isEmpty()) {
-                    Log_OC.d(TAG, "✅ no files need downloading")
-                    notificationManager.showCompletionNotification(folder.fileName, true)
-                    return@withContext Result.success()
+                val cancelled = BooleanSupplier { isStopped || !isActive }
+                FolderSyncExecutionLock.withLock(user.accountName, cancelled) {
+                    downloadFiles(user, folder, cancelled)
                 }
-
-                var overallSuccess = true
-                var previousFileId: Long? = null
-
-                files.forEachIndexed { index, file ->
-                    if (isStopped) {
-                        Log_OC.d(TAG, "⚠️ worker stopped mid-download, aborting remaining files")
-                        return@withContext Result.failure()
-                    }
-
-                    if (!FileStorageUtils.checkIfEnoughSpace(folder)) {
-                        notificationManager.showNotAvailableDiskSpace()
-                        return@withContext Result.failure()
-                    }
-
-                    notificationManager.showProgressNotification(
-                        folder.fileName,
-                        file.fileName,
-                        index,
-                        files.size
-                    )
-
-                    setProgress(workDataOf(FILE_ID to file.fileId, PREVIOUS_FILE_ID to previousFileId))
-                    val operation = DownloadFileOperation(user, file, context)
-                    val operationResult = operation.execute(client)
-
-                    if (operationResult?.isSuccess == true && operation.downloadType === DownloadType.DOWNLOAD) {
-                        getOCFile(operation)?.let { ocFile ->
-                            downloadHelper.saveFile(ocFile, operation, storageManager)
-                        }
-                    }
-
-                    if (operationResult?.isSuccess != true) {
-                        Log_OC.w(TAG, "⚠️ download failed for ${file.remotePath}: ${operationResult?.logMessage}")
-                        overallSuccess = false
-                    }
-                    previousFileId = file.fileId
-                }
-
-                notificationManager.showCompletionNotification(folder.fileName, overallSuccess)
-
-                if (overallSuccess) {
-                    Log_OC.d(TAG, "✅ completed successfully")
-                    Result.success()
-                } else {
-                    Log_OC.d(TAG, "❌ completed with failures")
-                    Result.failure()
-                }
+            } catch (_: InsufficientDownloadSpaceException) {
+                notificationManager.showNotAvailableDiskSpace()
+                Result.failure()
+            } catch (_: OperationCancelledException) {
+                Result.failure()
             } catch (e: Exception) {
                 Log_OC.e(TAG, "❌ unexpected failure: $e")
                 notificationManager.showCompletionNotification(folder.fileName, false)
@@ -163,6 +119,73 @@ class FolderDownloadWorker(
                 delay(AppConstants.TWO_SECOND)
                 notificationManager.dismiss()
             }
+        }
+    }
+
+    @Suppress("DEPRECATION", "ReturnCount")
+    private fun downloadFiles(user: User, folder: OCFile, cancelled: BooleanSupplier): Result {
+        val downloadHelper = FileDownloadHelper.instance()
+        val account = user.toOwnCloudAccount()
+        val client = OwnCloudClientManagerFactory.getDefaultSingleton()
+            .getClientFor(account, context)
+        val files = getFiles(folder, storageManager)
+        if (files.isEmpty()) {
+            Log_OC.d(TAG, "✅ no files need downloading")
+            notificationManager.showCompletionNotification(folder.fileName, true)
+            return Result.success()
+        }
+
+        var overallSuccess = true
+        setProgressAsync(workDataOf(FILE_ID to files.first().fileId)).get()
+
+        FolderDownloadBatch(client, cancelled, { file ->
+            DownloadFileOperation(user, file, context)
+        }).use { downloads ->
+            files.forEachIndexed { index, file ->
+                if (isStopped) {
+                    Log_OC.d(TAG, "⚠️ worker stopped mid-download, aborting remaining files")
+                    return Result.failure()
+                }
+
+                if (!FileStorageUtils.checkIfEnoughSpace(folder)) {
+                    throw InsufficientDownloadSpaceException()
+                }
+
+                downloads.download(file) { operation, operationResult ->
+                    if (operationResult.isSuccess && operation.downloadType === DownloadType.DOWNLOAD) {
+                        getOCFile(operation)?.let { ocFile ->
+                            downloadHelper.saveFile(ocFile, operation, storageManager)
+                        }
+                    }
+                    if (!operationResult.isSuccess) {
+                        Log_OC.w(
+                            TAG,
+                            "⚠️ download failed for ${file.remotePath}: ${operationResult.logMessage}"
+                        )
+                        overallSuccess = false
+                    }
+                    notificationManager.showProgressNotification(
+                        folder.fileName,
+                        file.fileName,
+                        index,
+                        files.size
+                    )
+                    files.getOrNull(index + 1)?.let { nextFile ->
+                        setProgressAsync(workDataOf(FILE_ID to nextFile.fileId, PREVIOUS_FILE_ID to file.fileId)).get()
+                    }
+                }
+            }
+            downloads.finish()
+        }
+
+        notificationManager.showCompletionNotification(folder.fileName, overallSuccess)
+
+        return if (overallSuccess) {
+            Log_OC.d(TAG, "✅ completed successfully")
+            Result.success()
+        } else {
+            Log_OC.d(TAG, "❌ completed with failures")
+            Result.failure()
         }
     }
 

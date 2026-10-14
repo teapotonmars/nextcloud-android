@@ -7,6 +7,7 @@
 package com.owncloud.android.operations
 
 import com.owncloud.android.lib.common.operations.RemoteOperationResult
+import com.owncloud.android.lib.common.operations.OperationCancelledException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -22,7 +23,15 @@ object FolderSyncExecutionLock {
         accountName: String,
         cancelled: BooleanSupplier,
         operation: Supplier<RemoteOperationResult<*>>
-    ): RemoteOperationResult<*> {
+    ): RemoteOperationResult<*> = try {
+        withLock(accountName, cancelled, operation)
+    } catch (_: OperationCancelledException) {
+        cancelledResult()
+    }
+
+    @JvmStatic
+    @Throws(OperationCancelledException::class)
+    fun <T> withLock(accountName: String, cancelled: BooleanSupplier, operation: Supplier<T>): T {
         val lock = locks.computeIfAbsent(accountName) { ReentrantLock(true) }
         val acquired = try {
             acquire(lock, cancelled)
@@ -30,9 +39,10 @@ object FolderSyncExecutionLock {
             Thread.currentThread().interrupt()
             false
         }
-        if (!acquired) return cancelledResult()
+        if (!acquired) throw OperationCancelledException()
         return try {
-            if (cancelled.asBoolean) cancelledResult() else operation.get()
+            if (cancelled.asBoolean) throw OperationCancelledException()
+            operation.get()
         } finally {
             lock.unlock()
         }

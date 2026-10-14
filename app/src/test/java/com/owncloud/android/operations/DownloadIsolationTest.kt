@@ -10,7 +10,9 @@ import android.content.Context
 import android.os.Handler
 import com.nextcloud.client.account.User
 import com.nextcloud.common.NextcloudClient
-import com.nextcloud.utils.extensions.toNextcloudClient
+import com.nextcloud.client.di.AppComponent
+import com.nextcloud.repository.ClientRepository
+import com.owncloud.android.MainApp
 import com.owncloud.android.datamodel.OCFile
 import com.owncloud.android.lib.common.OwnCloudClient
 import com.owncloud.android.lib.common.operations.RemoteOperationResult
@@ -18,6 +20,8 @@ import com.owncloud.android.lib.common.utils.Log_OC
 import com.owncloud.android.lib.resources.files.DownloadFileRemoteOperation
 import com.owncloud.android.utils.FileExportUtils
 import com.owncloud.android.utils.FileStorageUtils
+import io.mockk.every
+import io.mockk.mockkObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -99,6 +103,27 @@ class DownloadIsolationTest {
     }
 
     @Test
+    fun cancellationAfterDownloadingCannotReplaceTheExistingLocalFile() = withDownloadEnvironment {
+        val download = download()
+        File(download.savePath).writeText("existing-content")
+        mockConstruction(DownloadFileRemoteOperation::class.java) { remote, _ ->
+            whenever(remote.execute(any<NextcloudClient>())).thenAnswer {
+                File(download.tmpPath).apply {
+                    parentFile!!.mkdirs()
+                    writeText("new-content")
+                }
+                download.cancel()
+                result(RemoteOperationResult.ResultCode.OK)
+            }
+        }.use { requests ->
+            assertEquals(RemoteOperationResult.ResultCode.CANCELLED, download.execute(client).code)
+            verify(requests.constructed().single()).cancel()
+        }
+        assertEquals("existing-content", File(download.savePath).readText())
+        assertFalse(File(download.tmpFolder).exists())
+    }
+
+    @Test
     fun exportReadsThePrivateDownloadBeforeStagingIsRemoved() = withDownloadEnvironment {
         val export = download().apply { downloadType = DownloadType.EXPORT }
         mockConstruction(DownloadFileRemoteOperation::class.java) { remote, _ ->
@@ -142,8 +167,18 @@ class DownloadIsolationTest {
 
     private fun withDownloadEnvironment(test: () -> Unit) {
         whenever(context.contentResolver).thenReturn(mock())
-        mockStatic(Log_OC::class.java).use {
-            mockConstruction(Handler::class.java).use { withDownloadClients(test) }
+        val repository = mock<ClientRepository>()
+        whenever(repository.getNextcloudClient(user, client)).thenReturn(mock())
+        val component = mock<AppComponent>()
+        doAnswer {
+            it.getArgument<DownloadFileOperation>(0).clientRepository = repository
+            null
+        }.whenever(component).inject(any<DownloadFileOperation>())
+        mockkObject(MainApp) {
+            every { MainApp.getAppComponent() } returns component
+            mockStatic(Log_OC::class.java).use {
+                mockConstruction(Handler::class.java).use { withDownloadClients(test) }
+            }
         }
     }
 
@@ -152,11 +187,7 @@ class DownloadIsolationTest {
             storage.`when`<String> { FileStorageUtils.getTemporalPath(user.accountName) }
                 .thenReturn(temporaryFolder.root.path)
             storage.`when`<Boolean> { FileStorageUtils.isValidExtFilename("file.txt") }.thenReturn(true)
-            mockStatic(Class.forName("com.nextcloud.utils.extensions.OwnCloudClientExtensionsKt")).use { clients ->
-                clients.`when`<NextcloudClient> { client.toNextcloudClient(context) }
-                    .thenReturn(mock<NextcloudClient>())
-                test()
-            }
+            test()
         }
     }
 

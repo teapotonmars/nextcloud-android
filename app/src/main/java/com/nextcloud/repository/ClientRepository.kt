@@ -7,6 +7,7 @@
 
 package com.nextcloud.repository
 
+import com.nextcloud.client.account.User
 import com.nextcloud.common.NextcloudClient
 import com.nextcloud.common.PlainClient
 import com.owncloud.android.lib.common.OwnCloudClient
@@ -16,6 +17,8 @@ import com.owncloud.android.lib.common.OwnCloudClient
  * Provides both callback-based and suspend function versions for flexibility in usage.
  */
 interface ClientRepository {
+    fun getNextcloudClient(user: User, client: OwnCloudClient): NextcloudClient
+
     /**
      * Retrieves an instance of [NextcloudClient] using a callback.
      *

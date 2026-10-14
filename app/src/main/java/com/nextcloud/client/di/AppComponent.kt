@@ -23,6 +23,7 @@ import com.nextcloud.client.onboarding.OnboardingModule
 import com.nextcloud.client.player.PlayerModule
 import com.nextcloud.client.preferences.PreferencesModule
 import com.owncloud.android.MainApp
+import com.owncloud.android.operations.DownloadFileOperation
 import com.owncloud.android.operations.synchronize.TwoWaySyncOperation
 import com.owncloud.android.ui.ThemeableSwitchPreference
 import com.owncloud.android.ui.whatsnew.ProgressIndicator
@@ -70,6 +71,8 @@ interface AppComponent {
     fun inject(folderDownloadWorkerReceiver: FolderDownloadWorkerReceiver)
 
     fun inject(twoWaySyncOperation: TwoWaySyncOperation)
+
+    fun inject(downloadFileOperation: DownloadFileOperation)
 
     @Component.Builder
     interface Builder {

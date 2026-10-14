@@ -11,8 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.MimeTypeMap
 import com.nextcloud.client.account.User
+import com.nextcloud.repository.ClientRepository
 import com.nextcloud.utils.extensions.showToast
-import com.nextcloud.utils.extensions.toNextcloudClient
+import com.owncloud.android.MainApp
 import com.owncloud.android.R
 import com.owncloud.android.datamodel.ArbitraryDataProviderImpl
 import com.owncloud.android.datamodel.FileDataStorageManager
@@ -38,6 +39,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
+import javax.inject.Inject
 
 class DownloadFileOperation(
     val user: User,
@@ -48,6 +50,13 @@ class DownloadFileOperation(
     context: Context?,
     var downloadType: DownloadType?
 ) : RemoteOperation<Unit>() {
+
+    @Inject
+    lateinit var clientRepository: ClientRepository
+
+    init {
+        MainApp.getAppComponent().inject(this)
+    }
 
     var etag: String? = ""
         private set
@@ -148,7 +157,7 @@ class DownloadFileOperation(
 
     private fun downloadAndSave(client: OwnCloudClient, operationContext: Context): RemoteOperationResult<Unit> {
         val tmpFile = File(tmpPath)
-        val (downloadOp, downloadResult) = executeDownload(client, operationContext)
+        val (downloadOp, downloadResult) = executeDownload(client)
 
         if (!downloadResult.isSuccess) return downloadResult
 
@@ -175,7 +184,7 @@ class DownloadFileOperation(
     )
 
     @Suppress("UNCHECKED_CAST")
-    private fun executeDownload(client: OwnCloudClient, operationContext: Context): DownloadResult {
+    private fun executeDownload(client: OwnCloudClient): DownloadResult {
         val operation = DownloadFileRemoteOperation(file.remotePath, tmpFolder, file.fileLength).also { op ->
             if (downloadType == DownloadType.DOWNLOAD) {
                 dataTransferListeners.forEach { op.addProgressListener(it) }
@@ -183,7 +192,7 @@ class DownloadFileOperation(
             downloadOperation = op
             if (cancellationRequested.get()) op.cancel()
         }
-        val result = operation.execute(client.toNextcloudClient(operationContext)) as RemoteOperationResult<Unit>
+        val result = operation.execute(clientRepository.getNextcloudClient(user, client)) as RemoteOperationResult<Unit>
         return DownloadResult(operation, result)
     }
 

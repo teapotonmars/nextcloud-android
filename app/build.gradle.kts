@@ -142,7 +142,7 @@ android {
         release {
             buildConfigField("String", "NC_TEST_SERVER_DATA_STRING", "\"\"")
             ndk {
-                abiFilters += allAbis
+                abiFilters.addAll(allAbis)
             }
         }
         debug {
@@ -152,7 +152,7 @@ android {
                 enable = enableR8
             }
             ndk {
-                abiFilters += if (ciBuild) allAbis else localDebugAbis
+                abiFilters.addAll(if (ciBuild) allAbis else localDebugAbis)
             }
         }
     }
